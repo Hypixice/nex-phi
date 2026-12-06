@@ -10,6 +10,14 @@ export interface PointerState {
   ny: number;
   /** Instantaneous movement speed (world units / frame) for Flick detection. */
   speed: number;
+  /** Smoothed movement direction unit vector for Flick reversal detection. */
+  dirX: number;
+  dirY: number;
+  /** Direction vector recorded when this pointer last consumed a Flick. */
+  flickDirX: number;
+  flickDirY: number;
+  /** High-precision performance.now() timestamp (ms) of pointerdown. */
+  pressPerfTime: number;
   /** True on the first judge tick after pointerdown. */
   justPressed: boolean;
   /** True if this pointer already triggered a Tap/Hold press this tick. */
@@ -52,7 +60,7 @@ export class InputManager {
   private readonly element: HTMLElement;
   private readonly pointers = new Map<number, PointerState>();
   private readonly heldKeys = new Set<string>();
-  private keyboardPressQueue = 0;
+  private keyboardPressQueue: number[] = [];
   private keyboardEnabled = false;
   private aspect = 16 / 9;
 
@@ -83,6 +91,9 @@ export class InputManager {
         return;
       }
       const { x, y, nx, ny } = this.clientToWorld(e.clientX, e.clientY);
+      const now = performance.now();
+      const rawTs = typeof e.timeStamp === 'number' && e.timeStamp > 0 ? e.timeStamp : now;
+      const pressPerfTime = Math.abs(now - rawTs) <= 250 ? rawTs : now;
       this.pointers.set(e.pointerId, {
         id: e.pointerId,
         x,
@@ -90,6 +101,11 @@ export class InputManager {
         nx,
         ny,
         speed: 0,
+        dirX: 0,
+        dirY: 0,
+        flickDirX: 0,
+        flickDirY: 0,
+        pressPerfTime,
         justPressed: true,
         consumedPress: false,
         flickUsed: false,
@@ -107,9 +123,26 @@ export class InputManager {
       p.y = y;
       p.nx = nx;
       p.ny = ny;
-      p.speed = Math.max(p.speed * 0.4, dist);
-      if (dist < 0.005) {
+      p.speed = Math.max(p.speed * 0.45, dist);
+      if (dist >= 0.004) {
+        const ux = dx / dist;
+        const uy = dy / dist;
+        p.dirX = ux;
+        p.dirY = uy;
+        // Phira-style continuous Flick: if finger turns/reverses (> ~70deg), allow another Flick without lifting
+        if (p.flickUsed && (p.flickDirX !== 0 || p.flickDirY !== 0)) {
+          const dot = ux * p.flickDirX + uy * p.flickDirY;
+          if (dot < 0.35) {
+            p.flickUsed = false;
+            p.flickDirX = 0;
+            p.flickDirY = 0;
+          }
+        }
+      } else {
+        // Finger paused/slowed down -> reset flick lock
         p.flickUsed = false;
+        p.flickDirX = 0;
+        p.flickDirY = 0;
       }
     };
 
@@ -124,7 +157,9 @@ export class InputManager {
       this.onAnyInteraction?.();
       if (!this.heldKeys.has(e.code)) {
         this.heldKeys.add(e.code);
-        this.keyboardPressQueue++;
+        const now = performance.now();
+        const rawTs = typeof e.timeStamp === 'number' && e.timeStamp > 0 ? e.timeStamp : now;
+        this.keyboardPressQueue.push(Math.abs(now - rawTs) <= 250 ? rawTs : now);
       }
     };
 
@@ -135,7 +170,7 @@ export class InputManager {
     this.handleBlur = () => {
       this.pointers.clear();
       this.heldKeys.clear();
-      this.keyboardPressQueue = 0;
+      this.keyboardPressQueue.length = 0;
     };
 
     element.addEventListener('pointerdown', this.handlePointerDown);
@@ -155,7 +190,7 @@ export class InputManager {
     this.keyboardEnabled = enabled;
     if (!enabled) {
       this.heldKeys.clear();
-      this.keyboardPressQueue = 0;
+      this.keyboardPressQueue.length = 0;
     }
   }
 
@@ -163,7 +198,7 @@ export class InputManager {
   public handleExternalKey(action: 'down' | 'up' | 'blur', code?: string): void {
     if (action === 'blur') {
       this.heldKeys.clear();
-      this.keyboardPressQueue = 0;
+      this.keyboardPressQueue.length = 0;
       return;
     }
     if (!this.keyboardEnabled || !code || IGNORED_KEYS.has(code)) return;
@@ -171,7 +206,7 @@ export class InputManager {
       this.onAnyInteraction?.();
       if (!this.heldKeys.has(code)) {
         this.heldKeys.add(code);
-        this.keyboardPressQueue++;
+        this.keyboardPressQueue.push(performance.now());
       }
     } else if (action === 'up') {
       this.heldKeys.delete(code);
@@ -205,14 +240,13 @@ export class InputManager {
     return this.keyboardEnabled && this.heldKeys.size > 0;
   }
 
-  public consumeKeyboardPress(): boolean {
-    if (!this.keyboardEnabled || this.keyboardPressQueue <= 0) return false;
-    this.keyboardPressQueue--;
-    return true;
+  public consumeKeyboardPress(): number | null {
+    if (!this.keyboardEnabled || this.keyboardPressQueue.length === 0) return null;
+    return this.keyboardPressQueue.shift() ?? null;
   }
 
   public get pendingKeyboardPresses(): number {
-    return this.keyboardEnabled ? this.keyboardPressQueue : 0;
+    return this.keyboardEnabled ? this.keyboardPressQueue.length : 0;
   }
 
   /** Called at the end of each judge update frame to decay transient flags. */
@@ -222,13 +256,13 @@ export class InputManager {
       p.consumedPress = false;
       p.speed *= 0.65;
     }
-    this.keyboardPressQueue = 0;
+    this.keyboardPressQueue.length = 0;
   }
 
   public clear(): void {
     this.pointers.clear();
     this.heldKeys.clear();
-    this.keyboardPressQueue = 0;
+    this.keyboardPressQueue.length = 0;
   }
 
   public destroy(): void {

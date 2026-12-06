@@ -33,15 +33,18 @@ const appendLog = (line: string) => {
   logBoxEl.textContent = `[${ts}] ${line}\n` + (logBoxEl.textContent ?? '').slice(0, 4000);
 };
 
-const postParentEvent = (event: string, data?: unknown) => {
+const postParentEvent = (event: string, data?: unknown, flat?: Record<string, unknown>) => {
   if (window.parent && window.parent !== window) {
-    window.parent.postMessage({ namespace: 'twphigros', type: 'event', event, data }, '*');
+    window.parent.postMessage(
+      { namespace: 'twphigros', type: 'event', event, data, ...(flat ?? {}) },
+      '*',
+    );
   }
 };
 
 const player = new PhiPlayer(stageEl, {
   onState: (st) => {
-    postParentEvent('state', st);
+    postParentEvent('state', st, { state: st });
     if (!isEmbedded) {
       statusLineEl.textContent = `状态：${st}`;
       const btnPlay = document.getElementById('btn-play') as HTMLButtonElement | null;
@@ -56,14 +59,19 @@ const player = new PhiPlayer(stageEl, {
   onPaused: (paused) => {
     // Only emit 'paused' event when actually paused (twphigros play-host treats any 'paused' event as pause)
     if (paused) {
-      postParentEvent('paused', true);
+      postParentEvent('paused', true, { paused: true });
     }
   },
   onProgress: (prog) => {
-    postParentEvent('progress', prog);
+    postParentEvent('progress', prog, { progress: prog });
   },
   onEnded: (res) => {
-    postParentEvent('ended', res);
+    postParentEvent('ended', res, {
+      ...res,
+      combo: res.maxCombo,
+      goodEarly: res.early,
+      goodLate: res.late,
+    });
     if (!isEmbedded) {
       statusLineEl.textContent = `结算：${res.score} (${res.grade}) · ACC ${(res.accuracy * 100).toFixed(2)}%`;
       appendLog(
@@ -72,11 +80,11 @@ const player = new PhiPlayer(stageEl, {
     }
   },
   onError: (err) => {
-    postParentEvent('error', err);
+    postParentEvent('error', err, { error: err });
     appendLog(`ERROR: ${err}`);
   },
   onLoadLog: (ev) => {
-    postParentEvent('loadLog', ev);
+    postParentEvent('loadLog', ev, { stage: ev.stage, detail: ev.detail });
     appendLog(`[${ev.stage}] ${ev.detail ?? ''}`);
   },
 });

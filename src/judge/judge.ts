@@ -17,6 +17,7 @@ export const JUDGE_GOOD = 0.16;
 export const JUDGE_BAD = 0.18;
 export const HOLD_UP_TOLERANCE = 0.2;
 export const LANE_HIT_HALF_WIDTH = 0.22; // Generous Phira-like horizontal lane tolerance
+export const FLICK_SPEED_THRESHOLD = 0.01;
 
 export interface JudgeCallbacks {
   onHit?: (note: Note, perfect: boolean, worldX: number, worldY: number, rot: number) => void;
@@ -33,6 +34,8 @@ export interface JudgeCallbacks {
 export class JudgeEngine {
   private chart: Chart | null = null;
   public noteStatuses: Uint8Array = new Uint8Array(0);
+  /** Phira-style Pre-judge buffer for Drag & Flick (1 = pre-judged, settles Perfect at note.time). */
+  private notePreJudged: Uint8Array = new Uint8Array(0);
   private holdHeadPerfect: Uint8Array = new Uint8Array(0);
   private holdLastFxTime: Float64Array = new Float64Array(0);
 
@@ -63,6 +66,7 @@ export class JudgeEngine {
     real.sort((a, b) => a.time - b.time || a.id - b.id);
     this.realNotes = real;
     this.noteStatuses = new Uint8Array(maxId + 1);
+    this.notePreJudged = new Uint8Array(maxId + 1);
     this.holdHeadPerfect = new Uint8Array(maxId + 1);
     this.holdLastFxTime = new Float64Array(maxId + 1);
 
@@ -225,18 +229,36 @@ export class JudgeEngine {
     return { x: wx, y: wy, rot: pose.rot };
   }
 
-  private pointerHitsNoteLane(
+  private pointerLaneDist(
     p: PointerState,
     note: Note,
     pose: LineWorldPose | undefined,
+    time: number,
     aspect: number,
-  ): boolean {
-    if (!pose) return Math.abs(p.x - note.x * aspect) <= LANE_HIT_HALF_WIDTH;
+  ): number | null {
+    const halfWidth = Math.max(
+      LANE_HIT_HALF_WIDTH,
+      LANE_HIT_HALF_WIDTH * Math.min(2.5, note.size > 0 ? note.size : 1),
+    );
+    let noteX = note.x * aspect;
+    if (this.chart) {
+      const line = this.chart.lines[note.lineIndex];
+      if (line && line.posControl && line.posControl.length > 0) {
+        const lineHeight = line.speedTimeline ? line.speedTimeline.heightAt(time) : 0;
+        const absDist = Math.abs((note.height - lineHeight) * note.speed + note.yOffset);
+        noteX *= evalControlCurve(line.posControl, absDist, 1);
+      }
+    }
+    if (!pose) {
+      const d = Math.abs(p.x - noteX);
+      return d <= halfWidth ? d : null;
+    }
     // Project pointer into judge line's local horizontal axis
     const dx = p.x - pose.x * aspect;
     const dy = p.y - pose.y;
     const localX = dx * pose.cos + dy * pose.sin;
-    return Math.abs(localX - note.x * aspect) <= LANE_HIT_HALF_WIDTH;
+    const d = Math.abs(localX - noteX);
+    return d <= halfWidth ? d : null;
   }
 
   /**
@@ -256,6 +278,20 @@ export class JudgeEngine {
 
     const pointers = input.getActivePointers();
     const keyHeld = input.hasAnyKeyHeld;
+    const framePerfNow = performance.now();
+    let currentBpm = 120;
+    const segs = chart.bpmSegments;
+    if (segs && segs.length > 0) {
+      let lo = 0;
+      let hi = segs.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (segs[mid].startTime <= time) lo = mid;
+        else hi = mid - 1;
+      }
+      currentBpm = segs[lo].bpm;
+    }
+    const holdFxInterval = Math.max(0.06, Math.min(0.25, 30 / Math.max(30, currentBpm)));
 
     // 1. Autoplay fast path
     if (config.autoplay) {
@@ -272,7 +308,7 @@ export class JudgeEngine {
             const pos = this.noteWorldPos(note, getLinePose(note.lineIndex), aspect);
             cb.onHit?.(note, true, pos.x, pos.y, pos.rot);
           } else if (st === JudgeStatus.Holding) {
-            if (time - this.holdLastFxTime[note.id] >= 0.16) {
+            if (time - this.holdLastFxTime[note.id] >= holdFxInterval) {
               this.holdLastFxTime[note.id] = time;
               const pos = this.noteWorldPos(note, getLinePose(note.lineIndex), aspect);
               cb.onHoldTick?.(note, pos.x, pos.y, pos.rot);
@@ -308,54 +344,82 @@ export class JudgeEngine {
       validPointers.push(p);
     }
 
-    // 2. Process Tap & Hold head presses from pointer-downs
+    // 2. Process Tap & Hold head presses from pointer-downs (Phira priority: Good/Perfect > Bad, earlier > later)
     for (let pi = 0; pi < validPointers.length; pi++) {
       const p = validPointers[pi];
       if (!p.justPressed || p.consumedPress) continue;
 
+      const ageSec = Math.max(0, Math.min(0.08, (framePerfNow - p.pressPerfTime) / 1000));
+      const pressTime = time - ageSec;
+
       let bestNote: Note | null = null;
-      let bestDelta = Infinity;
+      let bestTier = 99; // 0 = Perfect/Good, 1 = early Bad
+      let bestNoteTime = Infinity;
+      let bestLaneDist = Infinity;
 
       for (let i = 0; i < this.realNotes.length; i++) {
         const n = this.realNotes[i];
         if (this.noteStatuses[n.id] !== JudgeStatus.NotJudged) continue;
         if (n.kind !== NoteKind.Tap && n.kind !== NoteKind.Hold) continue;
-        const dt = time - n.time;
+        const dt = pressTime - n.time;
         if (dt < -JUDGE_BAD) break; // sorted by time
-        if (dt > JUDGE_BAD) continue;
-        if (!this.pointerHitsNoteLane(p, n, getLinePose(n.lineIndex), aspect)) continue;
-        const absDt = Math.abs(dt);
-        if (absDt < bestDelta) {
-          bestDelta = absDt;
+        // Phira rule: late presses (> +160ms) never trigger Bad; Hold has no Bad window
+        if (dt > JUDGE_GOOD) continue;
+        if (n.kind === NoteKind.Hold && dt < -JUDGE_GOOD) continue;
+
+        const laneDist = this.pointerLaneDist(p, n, getLinePose(n.lineIndex), pressTime, aspect);
+        if (laneDist === null) continue;
+
+        const tier = dt >= -JUDGE_GOOD ? 0 : 1;
+        if (
+          tier < bestTier ||
+          (tier === bestTier &&
+            (n.time < bestNoteTime - 0.001 ||
+              (Math.abs(n.time - bestNoteTime) <= 0.001 && laneDist < bestLaneDist)))
+        ) {
+          bestTier = tier;
+          bestNoteTime = n.time;
+          bestLaneDist = laneDist;
           bestNote = n;
         }
       }
 
       if (bestNote) {
         p.consumedPress = true;
-        this.applyTapOrHoldHead(bestNote, time - bestNote.time, time, aspect, getLinePose, cb);
+        this.applyTapOrHoldHead(bestNote, pressTime - bestNote.time, pressTime, aspect, getLinePose, cb);
       }
     }
 
-    // 3. Process Phira-style Keyboard Play presses (any key hits earliest Tap/Hold anywhere!)
-    while (input.consumeKeyboardPress()) {
-      let earliest: Note | null = null;
+    // 3. Process Phira-style Keyboard Play presses (high-precision timestamp + Good/Perfect > Bad priority)
+    let keyPerfTime: number | null;
+    while ((keyPerfTime = input.consumeKeyboardPress()) !== null) {
+      const ageSec = Math.max(0, Math.min(0.08, (framePerfNow - keyPerfTime) / 1000));
+      const pressTime = time - ageSec;
+
+      let bestGood: Note | null = null;
+      let bestBad: Note | null = null;
       for (let i = 0; i < this.realNotes.length; i++) {
         const n = this.realNotes[i];
         if (this.noteStatuses[n.id] !== JudgeStatus.NotJudged) continue;
         if (n.kind !== NoteKind.Tap && n.kind !== NoteKind.Hold) continue;
-        const dt = time - n.time;
+        const dt = pressTime - n.time;
         if (dt < -JUDGE_BAD) break;
-        if (dt > JUDGE_BAD) continue;
-        earliest = n;
-        break;
+        if (dt > JUDGE_GOOD) continue;
+        if (dt >= -JUDGE_GOOD) {
+          bestGood = n;
+          break;
+        }
+        if (n.kind === NoteKind.Tap && !bestBad) {
+          bestBad = n;
+        }
       }
-      if (earliest) {
-        this.applyTapOrHoldHead(earliest, time - earliest.time, time, aspect, getLinePose, cb);
+      const chosen = bestGood ?? bestBad;
+      if (chosen) {
+        this.applyTapOrHoldHead(chosen, pressTime - chosen.time, pressTime, aspect, getLinePose, cb);
       }
     }
 
-    // 4. Process Drag, Flick, active Holds, and Miss timeouts
+    // 4. Process Drag, Flick (with Phira Pre-judge), active Holds, and Miss timeouts
     for (let i = 0; i < this.realNotes.length; i++) {
       const n = this.realNotes[i];
       const st = this.noteStatuses[n.id];
@@ -366,7 +430,7 @@ export class JudgeEngine {
         let kept = keyHeld;
         if (!kept) {
           for (let pi = 0; pi < validPointers.length; pi++) {
-            if (this.pointerHitsNoteLane(validPointers[pi], n, pose, aspect)) {
+            if (this.pointerLaneDist(validPointers[pi], n, pose, time, aspect) !== null) {
               kept = true;
               break;
             }
@@ -382,7 +446,7 @@ export class JudgeEngine {
           // Released BEFORE the 200ms up-tolerance grace window -> Miss
           this.noteStatuses[n.id] = JudgeStatus.Miss;
           this.recordJudge(JudgeStatus.Miss);
-        } else if (time - this.holdLastFxTime[n.id] >= 0.16) {
+        } else if (time - this.holdLastFxTime[n.id] >= holdFxInterval) {
           this.holdLastFxTime[n.id] = time;
           const pos = this.noteWorldPos(n, pose, aspect);
           cb.onHoldTick?.(n, pos.x, pos.y, pos.rot);
@@ -395,6 +459,15 @@ export class JudgeEngine {
       const dt = time - n.time;
       if (dt < -JUDGE_GOOD) break;
 
+      // Settle pre-judged Drag / Flick right at note.time (Phira Pre-judge)
+      if (this.notePreJudged[n.id] === 1 && time >= n.time) {
+        this.noteStatuses[n.id] = JudgeStatus.Perfect;
+        this.recordJudge(JudgeStatus.Perfect, 0);
+        const pos = this.noteWorldPos(n, getLinePose(n.lineIndex), aspect);
+        cb.onHit?.(n, true, pos.x, pos.y, pos.rot);
+        continue;
+      }
+
       if (dt > JUDGE_GOOD) {
         // Missed!
         this.noteStatuses[n.id] = JudgeStatus.Miss;
@@ -402,45 +475,58 @@ export class JudgeEngine {
         continue;
       }
 
-      // Drag: caught if any pointer is on lane (or keyHeld) when time reaches note.time - 0.08..+0.16
-      if (n.kind === NoteKind.Drag && dt >= -JUDGE_PERFECT) {
+      // Drag: Phira Pre-judge in [-160ms, +160ms]; settles Perfect at note.time (or immediately if already >= note.time)
+      if (n.kind === NoteKind.Drag && this.notePreJudged[n.id] === 0) {
         const pose = getLinePose(n.lineIndex);
         let hit = keyHeld;
         if (!hit) {
           for (let pi = 0; pi < validPointers.length; pi++) {
-            if (this.pointerHitsNoteLane(validPointers[pi], n, pose, aspect)) {
+            if (this.pointerLaneDist(validPointers[pi], n, pose, time, aspect) !== null) {
               hit = true;
               break;
             }
           }
         }
-        if (hit && time >= n.time - 0.015) {
-          this.noteStatuses[n.id] = JudgeStatus.Perfect;
-          this.recordJudge(JudgeStatus.Perfect, 0);
-          const pos = this.noteWorldPos(n, pose, aspect);
-          cb.onHit?.(n, true, pos.x, pos.y, pos.rot);
+        if (hit) {
+          this.notePreJudged[n.id] = 1;
+          if (time >= n.time) {
+            this.noteStatuses[n.id] = JudgeStatus.Perfect;
+            this.recordJudge(JudgeStatus.Perfect, 0);
+            const pos = this.noteWorldPos(n, pose, aspect);
+            cb.onHit?.(n, true, pos.x, pos.y, pos.rot);
+          }
         }
       }
 
-      // Flick: caught if any moving pointer on lane (speed > 0.012) or keyHeld
-      if (n.kind === NoteKind.Flick && dt >= -JUDGE_GOOD) {
+      // Flick: Phira Pre-judge in [-160ms, +160ms] with continuous direction-reversal reset
+      if (n.kind === NoteKind.Flick && this.notePreJudged[n.id] === 0) {
         const pose = getLinePose(n.lineIndex);
         let hit = keyHeld;
         if (!hit) {
           for (let pi = 0; pi < validPointers.length; pi++) {
             const p = validPointers[pi];
-            if (!p.flickUsed && p.speed >= 0.012 && this.pointerHitsNoteLane(p, n, pose, aspect)) {
+            if (
+              !p.justPressed &&
+              !p.flickUsed &&
+              p.speed >= FLICK_SPEED_THRESHOLD &&
+              this.pointerLaneDist(p, n, pose, time, aspect) !== null
+            ) {
               p.flickUsed = true;
+              p.flickDirX = p.dirX;
+              p.flickDirY = p.dirY;
               hit = true;
               break;
             }
           }
         }
-        if (hit && time >= n.time - 0.03) {
-          this.noteStatuses[n.id] = JudgeStatus.Perfect;
-          this.recordJudge(JudgeStatus.Perfect, 0);
-          const pos = this.noteWorldPos(n, pose, aspect);
-          cb.onHit?.(n, true, pos.x, pos.y, pos.rot);
+        if (hit) {
+          this.notePreJudged[n.id] = 1;
+          if (time >= n.time) {
+            this.noteStatuses[n.id] = JudgeStatus.Perfect;
+            this.recordJudge(JudgeStatus.Perfect, 0);
+            const pos = this.noteWorldPos(n, pose, aspect);
+            cb.onHit?.(n, true, pos.x, pos.y, pos.rot);
+          }
         }
       }
     }
@@ -469,7 +555,8 @@ export class JudgeEngine {
         this.noteStatuses[note.id] = JudgeStatus.Good;
         this.recordJudge(JudgeStatus.Good, dt);
         cb.onHit?.(note, false, pos.x, pos.y, pos.rot);
-      } else if (absDt <= JUDGE_BAD) {
+      } else if (dt < -JUDGE_GOOD && dt >= -JUDGE_BAD) {
+        // Phira rule: Tap Bad only happens on early presses (-180ms..-160ms)
         this.noteStatuses[note.id] = JudgeStatus.Bad;
         this.recordJudge(JudgeStatus.Bad, dt);
         const badPos = this.noteCurrentWorldPos(note, pose, time, aspect);

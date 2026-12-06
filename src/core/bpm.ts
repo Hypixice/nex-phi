@@ -100,4 +100,17 @@ export class BpmList {
     const seg = segs[lo];
     return seg.startBeat + ((time - seg.startTime) * seg.bpm) / 60;
   }
+
+  /** Return the active BPM at exact song `time` (O(log N)). */
+  bpmAt(time: number): number {
+    const segs = this.segments;
+    let lo = 0;
+    let hi = segs.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (segs[mid].startTime <= time) lo = mid;
+      else hi = mid - 1;
+    }
+    return segs[lo].bpm;
+  }
 }
