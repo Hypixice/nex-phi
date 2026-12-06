@@ -10,6 +10,8 @@
 - **Phira 语义判定与输入**：支持多点触控、鼠标与 Phira 风格全屏键盘游玩，精确复现 Perfect/Good/Bad 窗口、Hold 抬手容差、Drag/Flick 提前判定与严格 AP/FC 指示器。
 - **完整兼容 RPC 宿主协议**：原生支持 `namespace: 'twphigros'` 嵌入协议，可直接接入现有 `phiplay/ui` 外壳，同时自带基于 MDUI 2 的独立测试页。
 
+> github page 不提供材质包默认使用占位
+
 ## 开发与构建
 ```bash
 npm install
