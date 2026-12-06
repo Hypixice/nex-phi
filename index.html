@@ -7,19 +7,31 @@
   </head>
   <body>
     <div id="app">
-      <!-- Standalone MDUI 2 Top App Bar (automatically hidden in ?embedded=1 mode) -->
-      <mdui-top-app-bar id="standalone-bar" variant="small">
-        <mdui-top-app-bar-title>Nex-Phi (WebGL2 · MIT)</mdui-top-app-bar-title>
-        <div style="flex: 1"></div>
-        <mdui-button id="btn-upload-chart" variant="filled">加载谱面 (.pez / .zip)</mdui-button>
-        <mdui-button id="btn-upload-pack" variant="outlined">加载材质包 (.zip)</mdui-button>
-        <mdui-button id="btn-play" variant="tonal" disabled>开始游玩</mdui-button>
-        <mdui-button id="btn-pause" variant="text" disabled>暂停</mdui-button>
-        <mdui-button id="btn-web-fs" variant="text">网页全屏</mdui-button>
-        <mdui-button id="btn-fs" variant="text">全屏</mdui-button>
-      </mdui-top-app-bar>
+      <!-- Standalone Top Bar (automatically hidden in ?embedded=1 mode) -->
+      <header id="standalone-bar">
+        <div class="bar-brand">
+          <span class="bar-logo">Nex-Phi</span>
+          <span class="bar-badge">WebGL2 · MIT</span>
+        </div>
+        <div class="bar-actions">
+          <div class="bar-group">
+            <mdui-button id="btn-upload-chart" variant="filled">加载谱面</mdui-button>
+            <mdui-button id="btn-upload-pack" variant="outlined">材质包</mdui-button>
+          </div>
+          <span class="bar-sep" aria-hidden="true"></span>
+          <div class="bar-group">
+            <mdui-button id="btn-play" variant="tonal" disabled>开始游玩</mdui-button>
+            <mdui-button id="btn-pause" variant="outlined" disabled>暂停</mdui-button>
+          </div>
+          <span class="bar-sep" aria-hidden="true"></span>
+          <div class="bar-group">
+            <mdui-button id="btn-web-fs" variant="outlined">网页全屏</mdui-button>
+            <mdui-button id="btn-fs" variant="outlined">全屏</mdui-button>
+          </div>
+        </div>
+      </header>
 
-      <input id="input-chart" type="file" accept=".pez,.zip" hidden />
+      <input id="input-chart" type="file" hidden />
       <input id="input-pack" type="file" accept=".zip,.pack" hidden />
 
       <div id="workspace">
