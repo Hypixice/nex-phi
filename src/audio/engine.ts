@@ -10,8 +10,11 @@ import { NoteKind } from '../core/types.ts';
  */
 export class AudioEngine {
   private ctx: AudioContext | null = null;
+  private musicLowpass: BiquadFilterNode | null = null;
+  private musicHighpass: BiquadFilterNode | null = null;
   private musicGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
+  private noiseMuffled = false;
 
   private musicBuffer: AudioBuffer | null = null;
   private musicSource: AudioBufferSourceNode | null = null;
@@ -20,7 +23,6 @@ export class AudioEngine {
   private fallbackClick: AudioBuffer | null = null;
   private fallbackDrag: AudioBuffer | null = null;
   private fallbackFlick: AudioBuffer | null = null;
-  private fallbackNoiseTouch: AudioBuffer | null = null;
 
   private playing = false;
   private playbackRate = 1.0;
@@ -43,8 +45,21 @@ export class AudioEngine {
     if (!this.ctx) {
       const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new Ctor({ latencyHint: this.audioStable ? 'playback' : 'interactive' });
+      this.musicLowpass = this.ctx.createBiquadFilter();
+      this.musicLowpass.type = 'lowpass';
+      this.musicLowpass.frequency.value = 22000;
+      this.musicLowpass.Q.value = 0.707;
+
+      this.musicHighpass = this.ctx.createBiquadFilter();
+      this.musicHighpass.type = 'highpass';
+      this.musicHighpass.frequency.value = 20;
+      this.musicHighpass.Q.value = 0.707;
+
       this.musicGain = this.ctx.createGain();
       this.musicGain.gain.value = this.musicVolume;
+
+      this.musicLowpass.connect(this.musicHighpass);
+      this.musicHighpass.connect(this.musicGain);
       this.musicGain.connect(this.ctx.destination);
 
       this.sfxGain = this.ctx.createGain();
@@ -88,16 +103,6 @@ export class AudioEngine {
       const sweep = Math.sin(2 * Math.PI * (900 + t * 18000) * t) * 0.5;
       const air = (Math.random() * 2 - 1) * Math.exp(-t * 90) * 0.4;
       return (sweep + air) * env * 0.6;
-    });
-
-    // PhiraiAd-style short static glitch buzz when touching an active NoiseArea (95ms)
-    this.fallbackNoiseTouch = this.synthBuffer(ctx, Math.floor(sr * 0.095), (i) => {
-      const t = i / sr;
-      const env = Math.exp(-t * 28);
-      const crunch = Math.sin(2 * Math.PI * (140 + Math.sin(t * 900) * 55) * t);
-      const staticNoise = (Math.random() * 2 - 1) * 0.65;
-      const gate = Math.sin(t * 280) > -0.35 ? 1 : 0.25;
-      return (staticNoise * 0.65 + crunch * 0.35) * env * gate * 0.52;
     });
   }
 
@@ -190,7 +195,7 @@ export class AudioEngine {
       const src = ctx.createBufferSource();
       src.buffer = this.musicBuffer;
       src.playbackRate.value = this.playbackRate;
-      src.connect(this.musicGain!);
+      src.connect(this.musicLowpass ?? this.musicGain!);
 
       const now = ctx.currentTime;
       if (fromSec < 0) {
@@ -304,17 +309,18 @@ export class AudioEngine {
     src.start(0);
   }
 
-  /** Play short static glitch sound when pressing inside an active NoiseArea. */
-  public playNoiseTouchSound(): void {
-    if (this.soundVolume <= 0.001) return;
+  /**
+   * Smoothly attenuate highs & lows (band-pass muffle) on the BGM while pressing inside an active NoiseArea.
+   */
+  public setNoiseMuffle(active: boolean): void {
+    if (this.noiseMuffled === active) return;
+    this.noiseMuffled = active;
     const ctx = this.ctx;
-    if (!ctx || !this.sfxGain || ctx.state !== 'running') return;
-    const buf = this.sfxBuffers.get('__pack_noise') ?? this.fallbackNoiseTouch;
-    if (!buf) return;
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.connect(this.sfxGain);
-    src.start(0);
+    if (!ctx || !this.musicLowpass || !this.musicHighpass) return;
+    const now = ctx.currentTime;
+    const tau = active ? 0.028 : 0.04;
+    this.musicLowpass.frequency.setTargetAtTime(active ? 1100 : 22000, now, tau);
+    this.musicHighpass.frequency.setTargetAtTime(active ? 420 : 20, now, tau);
   }
 
   public destroy(): void {
@@ -323,6 +329,8 @@ export class AudioEngine {
       void this.ctx.close();
       this.ctx = null;
     }
+    this.musicLowpass = null;
+    this.musicHighpass = null;
     this.musicGain = null;
     this.sfxGain = null;
     this.musicBuffer = null;

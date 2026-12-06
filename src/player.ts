@@ -253,6 +253,7 @@ export class PhiPlayer {
     this.renderer.hitEffects.length = 0;
     this.renderer.badEffects.length = 0;
     this.capturedNoisePointers.clear();
+    this.audio.setNoiseMuffle(false);
     this.input.clear();
   }
 
@@ -438,7 +439,6 @@ export class PhiPlayer {
           isPointBlockedByNoise(this.chart.noiseAreas, time, p.nx, p.ny, aspect)
         ) {
           this.capturedNoisePointers.add(p.id);
-          this.audio.playNoiseTouchSound();
         }
         if (this.capturedNoisePointers.has(p.id)) {
           noiseTouches.push({
@@ -454,6 +454,7 @@ export class PhiPlayer {
     } else {
       this.capturedNoisePointers.clear();
     }
+    this.audio.setNoiseMuffle(this.state === 'playing' && this.capturedNoisePointers.size > 0);
     this.renderer.render(
       this.chart,
       time,
