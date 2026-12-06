@@ -1,6 +1,6 @@
-# phiplay-core
+# nex-phi-core
 
-一个完全从零净室重写、基于 **WebGL2 + Canvas2D HUD** 的网页端类 Phigros 谱面引擎，采用 **MIT License** 开源发布，不依赖任何 `sim-phi` 代码或第三方转换器包。
+一个完全从零净室重写、基于 **WebGL2 + Canvas2D HUD** 的网页端类 Phigros 谱面引擎，采用 **MIT License** 开源发布，不依赖任何三方代码或第三方转换器包。
 
 > 免责声明：本项目为个人自制非官方音游模拟器/同人作品，与 Pigeon Games 无关，也非商业营利用途。
 
