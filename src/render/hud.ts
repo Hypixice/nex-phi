@@ -179,24 +179,24 @@ export class HudOverlay {
       });
     }
 
-    // 5. Song name (bottom-left)
+    // 5. Song name (bottom-left, Phire 0.505/0.72 ratio to score -> 25 * scale)
     const nameX = padX;
     const nameY = h - padY + slideOffset;
     applyAttach('name', nameX, nameY, (col) => {
-      ctx.font = `${Math.round(20 * scale)}px ${this.fontFamily}`;
+      ctx.font = `${Math.round(25 * scale)}px ${this.fontFamily}`;
       ctx.fillStyle = col === '#ffffff' ? 'rgba(255, 255, 255, 0.94)' : col;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'bottom';
       ctx.fillText(chart.meta.name || 'Untitled', nameX, nameY);
     });
 
-    // 6. Level (bottom-right)
+    // 6. Level (bottom-right, Phire 0.505/0.72 ratio to score -> 25 * scale)
     const levelX = w - padX;
     const levelY = h - padY + slideOffset;
     applyAttach('level', levelX, levelY, (col) => {
       const levelText = chart.meta.level || '';
       if (!levelText) return;
-      ctx.font = `${Math.round(20 * scale)}px ${this.fontFamily}`;
+      ctx.font = `${Math.round(25 * scale)}px ${this.fontFamily}`;
       ctx.fillStyle = col === '#ffffff' ? 'rgba(255, 255, 255, 0.94)' : col;
       ctx.textAlign = 'right';
       ctx.textBaseline = 'bottom';

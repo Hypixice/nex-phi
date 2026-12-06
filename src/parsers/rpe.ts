@@ -489,10 +489,12 @@ export function parseRpeChart(raw: RawRpeChart): Chart {
 
     notes.sort((a, b) => a.time - b.time || a.id - b.id);
 
-    const anchor: [number, number] =
-      Array.isArray(rl.anchor) && rl.anchor.length >= 2
-        ? [Number(rl.anchor[0]) || 0.5, Number(rl.anchor[1]) || 0.5]
-        : [0.5, 0.5];
+    const a0 = Array.isArray(rl.anchor) && rl.anchor.length >= 2 ? Number(rl.anchor[0]) : NaN;
+    const a1 = Array.isArray(rl.anchor) && rl.anchor.length >= 2 ? Number(rl.anchor[1]) : NaN;
+    const anchor: [number, number] = [
+      Number.isFinite(a0) ? a0 : 0.5,
+      Number.isFinite(a1) ? a1 : 0.5,
+    ];
 
     lines[li] = {
       index: li,

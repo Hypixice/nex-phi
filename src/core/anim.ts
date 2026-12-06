@@ -66,28 +66,48 @@ export function evalRgbTrack(track: AnimTrackData<RGB>, time: number): RGB {
   ];
 }
 
+/** Strip RPE `%P%` interpolation marker from static/boundary text values. */
+function stripPercentP(s: string): string {
+  return s.includes('%P%') ? s.replace(/%P%/g, '') : s;
+}
+
 /** Evaluate a string/text track (supports RPE `%P%` numeric interpolation!). */
 export function evalTextTrack(track: AnimTrackData<string>, time: number): string {
   const kfs = track.keyframes;
   if (kfs.length === 0) return track.defaultValue;
 
   const idx = findKeyframeIndex(kfs, time);
-  if (idx < 0) return kfs[0].start;
+  if (idx < 0) return stripPercentP(kfs[0].start);
 
   const kf = kfs[idx];
   if (time >= kf.endTime || kf.endTime <= kf.startTime) {
-    return kf.end;
+    return stripPercentP(kf.end);
   }
 
-  // RPE %P% numeric interpolation syntax
+  // RPE %P% numeric interpolation syntax (supports integers, floats, and zero-padding)
   if (kf.start.includes('%P%') && kf.end.includes('%P%')) {
-    const sNum = parseFloat(kf.start.replace('%P%', ''));
-    const eNum = parseFloat(kf.end.replace('%P%', ''));
+    const sRaw = kf.start.replace('%P%', '').trim();
+    const eRaw = kf.end.replace('%P%', '').trim();
+    const sNum = parseFloat(sRaw);
+    const eNum = parseFloat(eRaw);
     if (Number.isFinite(sNum) && Number.isFinite(eNum)) {
       const u = (time - kf.startTime) / (kf.endTime - kf.startTime);
       const val = sNum + (eNum - sNum) * evalEasing(kf.easing, u);
-      const isInt = !kf.start.includes('.') && !kf.end.includes('.');
-      return isInt ? String(Math.round(val)) : val.toFixed(3);
+      const isInt = !sRaw.includes('.') && !eRaw.includes('.');
+      if (isInt) {
+        const rounded = Math.round(val);
+        const padLen =
+          /^0\d+$/.test(sRaw) || /^0\d+$/.test(eRaw)
+            ? Math.max(sRaw.length, eRaw.length)
+            : 0;
+        if (padLen > 0 && rounded >= 0) {
+          return String(rounded).padStart(padLen, '0');
+        }
+        return String(rounded);
+      }
+      const sDec = sRaw.includes('.') ? sRaw.split('.')[1].length : 0;
+      const eDec = eRaw.includes('.') ? eRaw.split('.')[1].length : 0;
+      return val.toFixed(Math.max(1, sDec, eDec));
     }
   }
 
@@ -105,7 +125,7 @@ export function evalTextTrack(track: AnimTrackData<string>, time: number): strin
     }
   }
 
-  return kf.start;
+  return stripPercentP(kf.start);
 }
 
 /** Evaluate a vector/number shader uniform track. */

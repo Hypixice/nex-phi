@@ -96,6 +96,7 @@ export class ChartRenderer {
   private bgTex: GLTexture | null = null;
   private customTextures = new Map<string, GLTexture>();
   private textTextures = new Map<number, TextCacheEntry>();
+  private textScratchCanvas: HTMLCanvasElement | null = null;
   private paintStates = new Map<number, PaintCanvasEntry>();
   private lastRenderTime = -1e9;
   private videoElements = new Map<string, { el: HTMLVideoElement; tex: GLTexture | null }>();
@@ -235,6 +236,20 @@ export class ChartRenderer {
       );
     }
     await Promise.all(decodeJobs);
+
+    // Pre-warm all uploaded chart textures on GPU during loading so large images never stall mid-song
+    if (this.customTextures.size > 0) {
+      const gl = this.batcher.gl;
+      this.batcher.begin(1, 1, null);
+      const warmed = new Set<GLTexture>();
+      for (const tex of this.customTextures.values()) {
+        if (warmed.has(tex)) continue;
+        warmed.add(tex);
+        this.batcher.drawTransformedRect(tex.tex, -2, -2, 1, 0, 0, 0, 0.01, 0.01, 0, 0, 1, 1, 1, 1, 1, 0.01);
+      }
+      this.batcher.end();
+      gl.finish();
+    }
 
     // Register custom GLSL shaders for extra.json
     this.postFx.registerCustomShaders(shaders);
@@ -378,14 +393,12 @@ export class ChartRenderer {
     if (cached && cached.text === text) {
       return cached.tex;
     }
-    if (cached) {
-      this.batcher.deleteTexture(cached.tex);
-    }
 
     const lines = text.split('\n');
-    const fontSize = 56;
-    const lineHeight = fontSize * 1.25;
-    const c = document.createElement('canvas');
+    // Render at 2x supersampled 72px (mapped /900 -> ~36 RPE px tall, matching Phira/RPE 50-RPE-Y line spacing)
+    const fontSize = 72;
+    const lineHeight = fontSize * 1.18;
+    const c = this.textScratchCanvas ?? (this.textScratchCanvas = document.createElement('canvas'));
     const ctx = c.getContext('2d')!;
     ctx.font = `${fontSize}px ${this.fontFamily}`;
 
@@ -394,17 +407,28 @@ export class ChartRenderer {
       const m = ctx.measureText(ln);
       if (m.width > maxW) maxW = m.width;
     }
-    c.width = Math.min(2048, Math.ceil(maxW + 32));
-    c.height = Math.min(1024, Math.ceil(lines.length * lineHeight + 24));
+    const w = Math.min(2048, Math.ceil(maxW + 20));
+    const h = Math.min(1024, Math.ceil(lines.length * lineHeight + 16));
+    c.width = w;
+    c.height = h;
 
+    ctx.clearRect(0, 0, w, h);
     ctx.font = `${fontSize}px ${this.fontFamily}`;
     ctx.fillStyle = '#ffffff';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (let i = 0; i < lines.length; i++) {
-      ctx.fillText(lines[i], c.width * 0.5, 12 + (i + 0.5) * lineHeight);
+      ctx.fillText(lines[i], w * 0.5, 8 + (i + 0.5) * lineHeight);
     }
 
+    if (cached && cached.tex.width === w && cached.tex.height === h) {
+      this.batcher.updateTexture(cached.tex, c);
+      cached.text = text;
+      return cached.tex;
+    }
+    if (cached) {
+      this.batcher.deleteTexture(cached.tex);
+    }
     const tex = this.batcher.createTexture(c);
     this.textTextures.set(lineIndex, { text, tex });
     return tex;
@@ -687,8 +711,9 @@ export class ChartRenderer {
         const txt = evalTextTrack(line.text, time);
         if (txt) {
           const tTex = this.getTextTexture(li, txt);
-          const hWorld = (tTex.height / 450) * pose.scaleY;
-          const wWorld = (tTex.width / 450) * pose.scaleX;
+          // 2x supersampled text canvas -> /900 maps 72px to 36 RPE px tall (exact Phira/RPE text scale)
+          const hWorld = (tTex.height / 900) * pose.scaleY;
+          const wWorld = (tTex.width / 900) * pose.scaleX;
           const ax = line.anchor[0];
           const ay = line.anchor[1];
           this.batcher.drawTransformedRect(
@@ -754,6 +779,8 @@ export class ChartRenderer {
         if (line.notes.length === 0) continue;
 
         const pose = this.linePoses[li];
+        // RPE / Phire negative alpha (-1 .. -255) hides both the judge line and all notes on it
+        if (pose.alpha < 0) continue;
         const wx = pose.x * aspect;
         const wy = pose.y;
         const lineHeight = line.speedTimeline ? line.speedTimeline.heightAt(time) : 0;
