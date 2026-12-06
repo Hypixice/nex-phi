@@ -483,16 +483,21 @@ export class ChartRenderer {
       const vDef = chart.videos[i];
       const entry = this.videoElements.get(vDef.path);
       if (!entry) continue;
+      const el = entry.el;
       const vTime = time - vDef.startTime;
-      if (vTime < 0) continue;
+      const hasDur = Number.isFinite(el.duration) && el.duration > 0;
+      // Stop & hide video before startTime or once it has finished (fixes end-of-video 60fps seek/restart flicker!)
+      if (vTime < 0 || (hasDur && vTime >= el.duration - 0.02)) {
+        if (!el.paused) el.pause();
+        continue;
+      }
       const alpha = evalNumberTrack(vDef.alpha, time);
       if (alpha <= 0.01) continue;
-      const el = entry.el;
       if (el.readyState >= 2) {
-        if (Math.abs(el.currentTime - vTime) > 0.25) {
-          el.currentTime = Math.max(0, vTime);
+        if (!el.seeking && Math.abs(el.currentTime - vTime) > 0.35) {
+          el.currentTime = Math.max(0, hasDur ? Math.min(vTime, el.duration - 0.05) : vTime);
         }
-        if (playing && el.paused) void el.play().catch(() => {});
+        if (playing && el.paused && !el.ended) void el.play().catch(() => {});
         if (!playing && !el.paused) el.pause();
 
         if (!entry.tex) {
