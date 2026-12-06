@@ -360,8 +360,8 @@ export class PhiPlayer {
     return out.toDataURL('image/png');
   }
 
-  private getChartTime(): number {
-    const songT = this.audio.getCurrentTime();
+  private getChartTime(perfNowMs = performance.now()): number {
+    const songT = this.audio.getCurrentTime(perfNowMs);
     const chartOff = this.chart?.meta.offset ?? 0;
     const userOff = this.config.chartOffsetMs / 1000;
     return songT - chartOff - userOff;
@@ -369,9 +369,11 @@ export class PhiPlayer {
 
   private startLoop(): void {
     this.stopLoop();
-    const tick = () => {
+    const tick = (frameTs: number) => {
       if (this.state !== 'playing' || !this.chart) return;
-      const t = this.getChartTime();
+      // Use browser's vsync frame timestamp for jitter-free note motion locked to 60/120Hz display refresh
+      const perfNow = Number.isFinite(frameTs) && frameTs > 0 ? frameTs : performance.now();
+      const t = this.getChartTime(perfNow);
       const aspect = this.glCanvas.width / Math.max(1, this.glCanvas.height);
 
       // Render first so linePoses are freshly computed for this frame's exact timestamp
