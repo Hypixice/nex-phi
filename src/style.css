@@ -1,0 +1,235 @@
+@font-face {
+  font-family: 'Phigros';
+  src: url('./Phigros.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #080a0f;
+  color: #e6ecf5;
+  font-family: 'Noto Sans SC', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+#app {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+}
+
+#standalone-bar {
+  padding: 0 12px;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+#workspace {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  gap: 12px;
+  padding: 12px;
+}
+
+#stage-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  background: #05070c;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+#stage {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+#empty-hint {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  z-index: 4;
+  background: radial-gradient(circle at 50% 40%, rgba(34, 199, 245, 0.08), rgba(5, 7, 12, 0.92));
+}
+
+.hint-card {
+  max-width: 520px;
+  width: 100%;
+  padding: 28px;
+  text-align: center;
+}
+
+.hint-card h2 {
+  margin: 0 0 8px;
+  font-size: 24px;
+  letter-spacing: 0.04em;
+}
+
+.hint-card p {
+  margin: 6px 0;
+  color: rgba(230, 236, 245, 0.82);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.hint-sub {
+  font-size: 12px !important;
+  color: rgba(230, 236, 245, 0.56) !important;
+}
+
+.hint-actions {
+  margin-top: 20px;
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+}
+
+#control-panel {
+  width: 310px;
+  flex-shrink: 0;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+}
+
+.panel-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.panel-title {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #7dd3fc;
+}
+
+.control-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+}
+
+.slider-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.slider-label {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  color: rgba(230, 236, 245, 0.8);
+}
+
+.status-text {
+  font-size: 13px;
+  color: #e2e8f0;
+}
+
+#log-box {
+  margin: 0;
+  padding: 8px;
+  max-height: 180px;
+  overflow-y: auto;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.35);
+  font-size: 11px;
+  line-height: 1.5;
+  color: rgba(226, 232, 240, 0.72);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* Embedded iframe mode (?embedded=1) & Web Fullscreen mode */
+body.embedded #standalone-bar,
+body.embedded #control-panel,
+body.embedded #empty-hint,
+body.web-fullscreen #standalone-bar,
+body.web-fullscreen #control-panel {
+  display: none !important;
+}
+
+body.embedded #workspace,
+body.web-fullscreen #workspace {
+  padding: 0;
+  gap: 0;
+}
+
+body.embedded #stage-wrap,
+body.web-fullscreen #stage-wrap {
+  border-radius: 0;
+  border: none;
+}
+
+#perf-hud {
+  position: absolute;
+  left: 12px;
+  bottom: 46px;
+  z-index: 8;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: rgba(5, 10, 20, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #bae6fd;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.45;
+  pointer-events: none;
+  white-space: pre;
+}
+
+#btn-exit-web-fs {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  z-index: 10;
+  padding: 5px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 6px;
+  background: rgba(8, 12, 22, 0.72);
+  color: #e6ecf5;
+  font-size: 12px;
+  cursor: pointer;
+  opacity: 0.35;
+  transition: opacity 0.15s ease;
+}
+
+#btn-exit-web-fs:hover {
+  opacity: 1;
+}
+
+@media (max-width: 900px) {
+  #workspace {
+    flex-direction: column;
+  }
+  #control-panel {
+    width: 100%;
+    max-height: 280px;
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "nex-phi",
+  "version": "1.0.0",
+  "description": "Nex-Phi: Clean-room WebGL2 Phigros-style rhythm game engine (RPE/PGS/PEC, Phira semantics, MIT licensed)",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "jszip": "^3.10.1",
+    "mdui": "^2.1.5"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3",
+    "vite": "^5.4.10"
+  }
+}

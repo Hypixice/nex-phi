@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN" class="mdui-theme-dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Nex-Phi — Clean-Room WebGL2 Rhythm Engine</title>
+  </head>
+  <body>
+    <div id="app">
+      <!-- Standalone MDUI 2 Top App Bar (automatically hidden in ?embedded=1 mode) -->
+      <mdui-top-app-bar id="standalone-bar" variant="small">
+        <mdui-top-app-bar-title>Nex-Phi (WebGL2 · MIT)</mdui-top-app-bar-title>
+        <div style="flex: 1"></div>
+        <mdui-button id="btn-upload-chart" variant="filled">加载谱面 (.pez / .zip)</mdui-button>
+        <mdui-button id="btn-upload-pack" variant="outlined">加载材质包 (.zip)</mdui-button>
+        <mdui-button id="btn-play" variant="tonal" disabled>开始游玩</mdui-button>
+        <mdui-button id="btn-pause" variant="text" disabled>暂停</mdui-button>
+        <mdui-button id="btn-web-fs" variant="text">网页全屏</mdui-button>
+        <mdui-button id="btn-fs" variant="text">全屏</mdui-button>
+      </mdui-top-app-bar>
+
+      <input id="input-chart" type="file" accept=".pez,.zip" hidden />
+      <input id="input-pack" type="file" accept=".zip,.pack" hidden />
+
+      <div id="workspace">
+        <!-- Main WebGL2 + Canvas2D Stage -->
+        <div id="stage-wrap">
+          <div id="stage"></div>
+          <div id="perf-hud" hidden></div>
+          <button id="btn-exit-web-fs" type="button" hidden>退出网页全屏 (Esc)</button>
+          <div id="empty-hint">
+            <mdui-card variant="outlined" class="hint-card">
+              <h2>Nex-Phi</h2>
+              <p>全新独立重构的 WebGL2 + Canvas2D 音游核心引擎（MIT 协议，零 sim-phi 依赖）</p>
+              <p class="hint-sub">支持 RPE 100–170+ · 官方 PGS v1/v3 · PEC · extra.json GLSL 着色器 · PhiPack 材质包 · Phira 键盘游玩</p>
+              <div class="hint-actions">
+                <mdui-button id="btn-upload-chart-hero" variant="filled">选择谱面压缩包 (.pez / .zip)</mdui-button>
+              </div>
+            </mdui-card>
+          </div>
+        </div>
+
+        <!-- Standalone MDUI 2 Control Panel -->
+        <mdui-card id="control-panel" variant="filled">
+          <div class="panel-section">
+            <div class="panel-title">游玩控制</div>
+            <div class="control-row">
+              <span>自动演示 (Autoplay)</span>
+              <mdui-switch id="sw-autoplay"></mdui-switch>
+            </div>
+            <div class="control-row">
+              <span>键盘游玩 (Phira 模式)</span>
+              <mdui-switch id="sw-keyboard"></mdui-switch>
+            </div>
+            <div class="control-row">
+              <span>多押高亮</span>
+              <mdui-switch id="sw-highlight" checked></mdui-switch>
+            </div>
+            <div class="control-row">
+              <span>GLSL 后处理 (extra.json)</span>
+              <mdui-switch id="sw-shader" checked></mdui-switch>
+            </div>
+            <div class="control-row">
+              <span>显示性能信息 (FPS)</span>
+              <mdui-switch id="sw-perf"></mdui-switch>
+            </div>
+            <div class="control-row">
+              <span>低画质模式</span>
+              <mdui-switch id="sw-low-quality"></mdui-switch>
+            </div>
+          </div>
+
+          <mdui-divider></mdui-divider>
+
+          <div class="panel-section">
+            <div class="panel-title">视觉与音频参数</div>
+            <div class="slider-row">
+              <div class="slider-label">
+                <span>按键缩放</span>
+                <span id="val-note-scale">1.00x</span>
+              </div>
+              <mdui-slider id="sl-note-scale" min="0.6" max="1.6" step="0.05" value="1"></mdui-slider>
+            </div>
+            <div class="slider-row">
+              <div class="slider-label">
+                <span>背景压暗</span>
+                <span id="val-bg-dim">60%</span>
+              </div>
+              <mdui-slider id="sl-bg-dim" min="0" max="100" step="2" value="60"></mdui-slider>
+            </div>
+            <div class="slider-row">
+              <div class="slider-label">
+                <span>延迟偏移</span>
+                <span id="val-offset">0 ms</span>
+              </div>
+              <mdui-slider id="sl-offset" min="-300" max="300" step="5" value="0"></mdui-slider>
+            </div>
+          </div>
+
+          <mdui-divider></mdui-divider>
+
+          <div class="panel-section">
+            <div class="panel-title">状态与日志</div>
+            <div id="status-line" class="status-text">等待加载谱面…</div>
+            <pre id="log-box"></pre>
+          </div>
+        </mdui-card>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
