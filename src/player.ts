@@ -367,12 +367,12 @@ export class PhiPlayer {
           onHit: (note, perfect, wx, wy, rot) => {
             this.audio.playHitSound(note.kind, note.hitsound);
             if (this.config.hitFxEnabled) {
-              this.renderer.spawnHitFx(wx, wy, rot, t, perfect);
+              this.renderer.spawnHitFx(wx, wy, rot, t, perfect, note.tintHitEffects);
             }
           },
-          onHoldTick: (_note, wx, wy, rot) => {
+          onHoldTick: (note, wx, wy, rot) => {
             if (this.config.hitFxEnabled) {
-              this.renderer.spawnHitFx(wx, wy, rot, t, true);
+              this.renderer.spawnHitFx(wx, wy, rot, t, true, note.tintHitEffects);
             }
           },
           onBad: (note, wx, wy, rot) => {

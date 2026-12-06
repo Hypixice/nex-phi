@@ -123,6 +123,10 @@ export interface Note {
   visibleTime: number;
   /** Optional custom hitsound key (from archive). */
   hitsound?: string;
+  /** Optional RPE note tint color [r, g, b] in [0, 1]. */
+  tint?: RGB;
+  /** Optional RPE hit effect tint color [r, g, b] in [0, 1]. */
+  tintHitEffects?: RGB;
   /** Precomputed height integral at `time` (float64). */
   height: number;
   /** Precomputed height integral at `endTime` (float64). */

@@ -86,6 +86,8 @@ interface RawRpeNote {
   alpha?: number;
   visibleTime?: number;
   hitsound?: string;
+  tint?: [number, number, number];
+  tintHitEffects?: [number, number, number];
 }
 
 interface RawRpeLine {
@@ -465,6 +467,14 @@ export function parseRpeChart(raw: RawRpeChart): Chart {
 
       const height = speedTimeline.heightAt(time);
       const endHeight = nKind === NoteKind.Hold ? speedTimeline.heightAt(endTime) : height;
+      const parseRgb = (arr?: [number, number, number]): readonly [number, number, number] | undefined => {
+        if (!Array.isArray(arr) || arr.length < 3) return undefined;
+        const r = Math.max(0, Math.min(255, Number(arr[0]) || 0));
+        const g = Math.max(0, Math.min(255, Number(arr[1]) || 0));
+        const b = Math.max(0, Math.min(255, Number(arr[2]) || 0));
+        if (r === 255 && g === 255 && b === 255) return undefined;
+        return [r / 255, g / 255, b / 255];
+      };
 
       notes[ni] = {
         id: nextNoteId++,
@@ -482,6 +492,8 @@ export function parseRpeChart(raw: RawRpeChart): Chart {
         alpha: typeof rn.alpha === 'number' ? Math.max(0, Math.min(1, rn.alpha / 255)) : 1,
         visibleTime: typeof rn.visibleTime === 'number' && rn.visibleTime > 0 ? rn.visibleTime : 999999,
         hitsound: rn.hitsound || undefined,
+        tint: parseRgb(rn.tint),
+        tintHitEffects: parseRgb(rn.tintHitEffects),
         height,
         endHeight,
       };

@@ -77,7 +77,8 @@ export function evalTextTrack(track: AnimTrackData<string>, time: number): strin
   if (kfs.length === 0) return track.defaultValue;
 
   const idx = findKeyframeIndex(kfs, time);
-  if (idx < 0) return stripPercentP(kfs[0].start);
+  // Before the first textEvent's startTime, a text line shows empty string (Phira/RPE spec)
+  if (idx < 0) return track.defaultValue;
 
   const kf = kfs[idx];
   if (time >= kf.endTime || kf.endTime <= kf.startTime) {

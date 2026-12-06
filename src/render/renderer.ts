@@ -309,8 +309,16 @@ export class ChartRenderer {
     this.lastRenderTime = -1e9;
   }
 
-  public spawnHitFx(x: number, y: number, rot: number, time: number, perfect: boolean): void {
-    const color = perfect ? this.pack.info.colorPerfect : this.pack.info.colorGood;
+  public spawnHitFx(
+    x: number,
+    y: number,
+    rot: number,
+    time: number,
+    perfect: boolean,
+    tintOverride?: readonly [number, number, number],
+  ): void {
+    const base = perfect ? this.pack.info.colorPerfect : this.pack.info.colorGood;
+    const color: RGBA = tintOverride ? [tintOverride[0], tintOverride[1], tintOverride[2], base[3]] : base;
     this.hitEffects.push({
       x,
       y,
@@ -872,7 +880,8 @@ export class ChartRenderer {
 
     const ctrlPos = evalControlCurve(line.posControl, absDist, 1);
     const ctrlSize = evalControlCurve(line.sizeControl, absDist, 1);
-    const localX = note.x * aspect * ctrlPos;
+    const ctrlSkew = evalControlCurve(line.skewControl, absDist, 0);
+    const localX = note.x * aspect * ctrlPos + distY * ctrlSkew;
 
     const hl = config.highlightMulti && note.highlight;
     let glTex: GLTexture;
@@ -896,6 +905,9 @@ export class ChartRenderer {
     // Fade slightly if past hit time (unjudged miss grace)
     const lateFade = time > note.time ? Math.max(0, 1 - (time - note.time) / 0.18) : 1;
 
+    const tr = note.tint ? note.tint[0] : 1;
+    const tg = note.tint ? note.tint[1] : 1;
+    const tb = note.tint ? note.tint[2] : 1;
     this.batcher.drawTransformedRect(
       glTex.tex,
       wx,
@@ -910,9 +922,9 @@ export class ChartRenderer {
       0,
       1,
       1,
-      1,
-      1,
-      1,
+      tr,
+      tg,
+      tb,
       alpha * lateFade,
     );
   }
@@ -947,7 +959,8 @@ export class ChartRenderer {
 
     const ctrlPos = evalControlCurve(line.posControl, absDist, 1);
     const ctrlSize = evalControlCurve(line.sizeControl, absDist, 1);
-    const localX = note.x * aspect * ctrlPos;
+    const ctrlSkew = evalControlCurve(line.skewControl, absDist, 0);
+    const localX = note.x * aspect * ctrlPos + rawBottom * HEIGHT_UNIT_Y * note.above * ctrlSkew;
 
     const hl = config.highlightMulti && note.highlight;
     const glTex = hl ? this.texHoldMH : this.texHold;
@@ -972,6 +985,9 @@ export class ChartRenderer {
     const topY = rawTop * HEIGHT_UNIT_Y;
     const dir = note.above; // +1 above, -1 below
 
+    const tr = note.tint ? note.tint[0] : 1;
+    const tg = note.tint ? note.tint[1] : 1;
+    const tb = note.tint ? note.tint[2] : 1;
     const drawSlice = (yA: number, yB: number, vTop: number, vBot: number) => {
       const ly0 = dir === 1 ? yA : -yB;
       const ly1 = dir === 1 ? yB : -yA;
@@ -991,9 +1007,9 @@ export class ChartRenderer {
         uv0,
         1,
         uv1,
-        1,
-        1,
-        1,
+        tr,
+        tg,
+        tb,
         alpha,
       );
     };
