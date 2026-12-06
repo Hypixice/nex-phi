@@ -63,7 +63,7 @@ out vec4 fragColor;
 void main() {
   vec4 c = texture(screenTexture, uv);
   vec2 d = uv * (1.0 - uv.yx);
-  float vig = clamp(pow(max(0.0, d.x * d.y * radius), max(0.001, extend)), 0.0, 1.0);
+  float vig = pow(max(1e-4, d.x * d.y * radius), extend);
   fragColor = vec4(mix(color.rgb, c.rgb, mix(1.0, vig, color.a)), c.a);
 }`,
 
