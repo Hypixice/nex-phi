@@ -119,14 +119,21 @@ export class PhiPlayer {
 
   public resize(): void {
     const rect = this.container.getBoundingClientRect();
-    const dpr = Math.min(window.devicePixelRatio || 1, 2) * this.config.renderScale;
+    const baseDpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = baseDpr * this.config.renderScale;
     const w = Math.max(1, Math.round(rect.width * dpr));
     const h = Math.max(1, Math.round(rect.height * dpr));
+    const hudDpr = this.config.renderScale < 0.9 ? Math.min(1, baseDpr) : baseDpr;
+    const hw = Math.max(1, Math.round(rect.width * hudDpr));
+    const hh = Math.max(1, Math.round(rect.height * hudDpr));
     if (this.glCanvas.width !== w || this.glCanvas.height !== h) {
       this.glCanvas.width = w;
       this.glCanvas.height = h;
-      this.hudCanvas.width = w;
-      this.hudCanvas.height = h;
+    }
+    if (this.hudCanvas.width !== hw || this.hudCanvas.height !== hh) {
+      this.hudCanvas.width = hw;
+      this.hudCanvas.height = hh;
+      this.hud.invalidate();
     }
     this.input.setAspect(w / h);
     if (this.chart && this.state !== 'playing') {

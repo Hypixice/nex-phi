@@ -24,6 +24,7 @@ export class HudOverlay {
   private readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private fontFamily = '"Phigros", "Noto Sans SC", system-ui, sans-serif';
+  private lastRenderKey = '';
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -36,6 +37,11 @@ export class HudOverlay {
 
   public setFontFamily(family: string): void {
     this.fontFamily = family;
+    this.lastRenderKey = '';
+  }
+
+  public invalidate(): void {
+    this.lastRenderKey = '';
   }
 
   public render(
@@ -48,6 +54,18 @@ export class HudOverlay {
     const w = this.canvas.width;
     const h = this.canvas.height;
     if (w <= 0 || h <= 0) return;
+
+    // Skip expensive fullscreen Canvas2D clear+text+GPU upload when nothing on the HUD changed
+    const isIntro = config.showTransition && hud.time < 0;
+    const hasAttach = renderer.hasAttachedUI();
+    if (!isIntro && !hasAttach && !hud.practice.active) {
+      const progBucket = hud.duration > 0 ? Math.floor((Math.max(0, Math.min(1, hud.time / hud.duration)) * w) / 2) : 0;
+      const key = `${w}x${h}|${hud.score}|${hud.combo}|${hud.paused ? 1 : 0}|${hud.pauseArmed ? 1 : 0}|${hud.comboState}|${hud.autoplay ? 1 : 0}|${progBucket}|${chart.meta.name}|${chart.meta.level}`;
+      if (key === this.lastRenderKey) return;
+      this.lastRenderKey = key;
+    } else {
+      this.lastRenderKey = '';
+    }
 
     ctx.clearRect(0, 0, w, h);
 

@@ -337,6 +337,10 @@ export class ChartRenderer {
     return this.uiTransforms.get(target);
   }
 
+  public hasAttachedUI(): boolean {
+    return this.uiTransforms.size > 0;
+  }
+
   public getLineWorldPose(index: number): LineWorldPose | undefined {
     return this.linePoses[index];
   }
