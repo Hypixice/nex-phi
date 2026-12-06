@@ -227,29 +227,110 @@ if (!isEmbedded) {
     appendLog(`画质模式：${low ? '低画质 (0.65x)' : '标准画质 (1.0x)'}`);
   });
 
-  // Performance HUD (FPS / frame ms / resolution / active noise areas)
+  // Detailed Performance Monitor HUD (Phigros++ style: FPS / worst / hitches / memory / 150-frame graph)
   const swPerf = document.getElementById('sw-perf') as HTMLElement & { checked: boolean };
   const perfHud = document.getElementById('perf-hud')!;
-  let perfEnabled = false;
-  let perfFrames = 0;
-  let perfLastTime = performance.now();
-  let perfFrameStart = performance.now();
+  const PERF_SAMPLES = 150;
+  const PERF_W = 280;
+  const PERF_H = 50;
+  perfHud.innerHTML = `<div class="perf-hud-text"></div><canvas class="perf-hud-graph" width="${PERF_W}" height="${PERF_H}"></canvas>`;
+  const perfTextEl = perfHud.querySelector('.perf-hud-text') as HTMLDivElement;
+  const perfCanvas = perfHud.querySelector('.perf-hud-graph') as HTMLCanvasElement;
+  const perfCtx = perfCanvas.getContext('2d');
 
-  const perfLoop = () => {
+  let perfEnabled = false;
+  let perfFrameStart = performance.now();
+  let perfLastText = 0;
+  const perfRing = new Float32Array(PERF_SAMPLES);
+  let perfIdx = 0;
+  let perfFilled = 0;
+  let perfHitches = 0;
+  let perfLastHitchMs = 0;
+  let perfLastHitchAt = 0;
+  let perfDropped = 0;
+  let perfEstHz = 60;
+
+  const perfLoop = (now: number) => {
     if (!perfEnabled) return;
-    const now = performance.now();
-    const dt = now - perfFrameStart;
+    const dtMs = Math.max(0.1, now - perfFrameStart);
     perfFrameStart = now;
-    perfFrames++;
-    if (now - perfLastTime >= 400) {
-      const fps = Math.round((perfFrames * 1000) / (now - perfLastTime));
+
+    perfRing[perfIdx] = dtMs;
+    perfIdx = (perfIdx + 1) % PERF_SAMPLES;
+    if (perfFilled < PERF_SAMPLES) perfFilled++;
+
+    if (dtMs > 3.5 && dtMs < 18) {
+      const hz = 1000 / dtMs;
+      if (hz > 200) perfEstHz = 240;
+      else if (hz > 130) perfEstHz = 144;
+      else if (hz > 105) perfEstHz = 120;
+      else if (hz > 78) perfEstHz = 90;
+      else perfEstHz = 60;
+    }
+
+    const budgetMs = 1000 / perfEstHz;
+    if (dtMs > Math.max(33.3, budgetMs * 2.1)) {
+      perfHitches++;
+      perfLastHitchMs = dtMs;
+      perfLastHitchAt = now;
+      perfDropped += Math.max(1, Math.round(dtMs / budgetMs) - 1);
+    }
+
+    if (perfCtx) {
+      perfCtx.clearRect(0, 0, PERF_W, PERF_H);
+      perfCtx.fillStyle = 'rgba(0, 0, 0, 0.42)';
+      perfCtx.fillRect(0, 0, PERF_W, PERF_H);
+      const maxMs = 50;
+      const barW = PERF_W / PERF_SAMPLES;
+      const start = (perfIdx - perfFilled + PERF_SAMPLES) % PERF_SAMPLES;
+      for (let i = 0; i < perfFilled; i++) {
+        const ms = perfRing[(start + i) % PERF_SAMPLES];
+        const h = Math.min(PERF_H, Math.max(1, (ms / maxMs) * PERF_H));
+        if (ms > 33.3) perfCtx.fillStyle = '#f87171';
+        else if (ms > Math.max(20, budgetMs * 1.35)) perfCtx.fillStyle = '#fbbf24';
+        else perfCtx.fillStyle = '#6ee7b7';
+        perfCtx.fillRect(i * barW, PERF_H - h, Math.max(1, barW - 0.35), h);
+      }
+      const refY = Math.round(PERF_H - (budgetMs / maxMs) * PERF_H) + 0.5;
+      perfCtx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+      perfCtx.lineWidth = 1;
+      perfCtx.beginPath();
+      perfCtx.moveTo(0, refY);
+      perfCtx.lineTo(PERF_W, refY);
+      perfCtx.stroke();
+    }
+
+    if (now - perfLastText >= 160) {
+      perfLastText = now;
+      const count = Math.min(perfFilled, 60);
+      let sum = 0;
+      let worst = 0;
+      for (let i = 0; i < count; i++) {
+        const v = perfRing[(perfIdx - 1 - i + PERF_SAMPLES) % PERF_SAMPLES];
+        sum += v;
+        if (v > worst) worst = v;
+      }
+      const avgMs = count > 0 ? sum / count : budgetMs;
+      const fps = avgMs > 0 ? Math.round(1000 / avgMs) : 0;
+      const fpsCls = fps < 30 ? 'c-red' : fps < 52 ? 'c-warn' : 'c-ok';
+      const avgCls = avgMs > 33.3 ? 'c-red' : avgMs > 20 ? 'c-warn' : 'c-ok';
+      const worstCls = worst > 50 ? 'c-red' : worst > 28 ? 'c-warn' : '';
+      const hitchAgo = perfLastHitchAt > 0 ? `${Math.max(0, Math.round((now - perfLastHitchAt) / 1000))} s ago` : 'never';
+      const perfMem = (performance as Performance & {
+        memory?: { usedJSHeapSize: number; totalJSHeapSize: number; jsHeapSizeLimit: number };
+      }).memory;
+      const memLine = perfMem
+        ? `memory ${(perfMem.usedJSHeapSize / 1048576).toFixed(1)} MB / ${Math.round(perfMem.jsHeapSizeLimit / 1048576)} MB`
+        : 'memory N/A';
       const glCanvas = stageEl.querySelector('canvas');
       const resStr = glCanvas ? `${glCanvas.width}×${glCanvas.height}` : '-';
       const noiseCnt = player.renderer.noiseRenderer.lastActiveCount;
       const fxCnt = player.renderer.hitEffects.length;
-      perfHud.textContent = `FPS: ${fps} (${dt.toFixed(1)} ms)\nRES: ${resStr}\nHitFX: ${fxCnt} | Noise: ${noiseCnt}`;
-      perfFrames = 0;
-      perfLastTime = now;
+      perfTextEl.innerHTML =
+        `<div><span class="${fpsCls}">${fps} fps</span> at ${perfEstHz} Hz, <span class="${avgCls}">${avgMs.toFixed(1)} ms</span>, <span class="${worstCls}">${worst.toFixed(1)} ms</span> worst, ${perfDropped} dropped</div>` +
+        `<div>${perfHitches} hitches, last ${Math.round(perfLastHitchMs)} ms ${hitchAgo}</div>` +
+        `<div>${memLine}</div>` +
+        `<div>nex-phi: ${resStr}, HitFX ${fxCnt}, Noise ${noiseCnt}</div>`;
     }
     requestAnimationFrame(perfLoop);
   };
@@ -258,8 +339,14 @@ if (!isEmbedded) {
     perfEnabled = Boolean(swPerf.checked);
     perfHud.hidden = !perfEnabled;
     if (perfEnabled) {
-      perfFrames = 0;
-      perfLastTime = performance.now();
+      perfRing.fill(0);
+      perfIdx = 0;
+      perfFilled = 0;
+      perfHitches = 0;
+      perfLastHitchMs = 0;
+      perfLastHitchAt = 0;
+      perfDropped = 0;
+      perfLastText = 0;
       perfFrameStart = performance.now();
       requestAnimationFrame(perfLoop);
     }

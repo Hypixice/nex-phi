@@ -253,18 +253,39 @@ body.web-fullscreen #stage-wrap {
 #perf-hud {
   position: absolute;
   left: 12px;
-  bottom: 46px;
+  top: 12px;
   z-index: 8;
-  padding: 6px 10px;
-  border-radius: 6px;
-  background: rgba(5, 10, 20, 0.72);
-  border: 1px solid rgba(56, 189, 248, 0.35);
-  color: #bae6fd;
+  padding: 7px 10px 8px;
+  border-radius: 4px;
+  background: rgba(6, 8, 12, 0.74);
+  border-left: 2px solid rgba(110, 231, 183, 0.7);
+  color: rgba(240, 245, 252, 0.92);
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: 11px;
-  line-height: 1.45;
+  line-height: 1.42;
   pointer-events: none;
-  white-space: pre;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
+}
+
+#perf-hud .c-ok {
+  color: #6ee7b7;
+}
+
+#perf-hud .c-warn {
+  color: #fbbf24;
+}
+
+#perf-hud .c-red {
+  color: #f87171;
+  font-weight: 600;
+}
+
+.perf-hud-graph {
+  display: block;
+  margin-top: 5px;
+  width: 280px;
+  height: 50px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
 }
 
 #btn-exit-web-fs {
