@@ -465,6 +465,26 @@ export class AudioEngine {
     return this.offsetAtStart + elapsed * this.playbackRate;
   }
 
+  /**
+   * Schedule a hitsound directly at an exact song timestamp on the WebAudio hardware timeline.
+   * Mixes on the exact same audio sample as the BGM beat (0.00ms error regardless of outputLatency!).
+   */
+  public playHitSoundAtSongTime(kind: NoteKind, customKey: string | undefined, targetSongTime: number): void {
+    if (this.soundVolume <= 0.001) return;
+    const ctx = this.ctx;
+    if (!ctx || !this.sfxGain || ctx.state !== 'running') return;
+
+    if (this.musicBuffer && this.playing) {
+      const targetCtxTime = this.startCtxTime + (targetSongTime - this.offsetAtStart) / this.playbackRate;
+      const delay = targetCtxTime - ctx.currentTime;
+      if (delay >= -0.04 && delay <= 0.5) {
+        this.playHitSound(kind, customKey, Math.max(0, delay));
+        return;
+      }
+    }
+    this.playHitSound(kind, customKey, 0);
+  }
+
   /** Play a hitsound immediately (delaySec = 0) or pre-scheduled on WebAudio timeline (sample-accurate). */
   public playHitSound(kind: NoteKind, customKey?: string, delaySec = 0): void {
     if (this.soundVolume <= 0.001) return;

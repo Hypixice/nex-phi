@@ -21,7 +21,8 @@ export const FLICK_SPEED_THRESHOLD = 0.01;
 
 export interface JudgeCallbacks {
   onHit?: (note: Note, perfect: boolean, worldX: number, worldY: number, rot: number, skipSfx?: boolean) => void;
-  onScheduleSfx?: (note: Note, delaySec: number) => void;
+  /** Pre-schedule hitsound directly at exact `note.time` on WebAudio hardware timeline (0ms outputLatency lag!). */
+  onScheduleSfx?: (note: Note) => void;
   onHoldTick?: (note: Note, worldX: number, worldY: number, rot: number) => void;
   onBad?: (note: Note, worldX: number, worldY: number, rot: number) => void;
 }
@@ -367,20 +368,19 @@ export class JudgeEngine {
     }
     const startCursor = this.activeCursor;
 
-    // 1. Autoplay fast path (with 55ms WebAudio lookahead hitsound scheduling for sample-accurate beat alignment!)
+    // 1. Autoplay fast path (150ms WebAudio sample-accurate lookahead so even 100ms Android outputLatency has 0ms lag!)
     if (config.autoplay) {
-      const lookahead = 0.055;
+      const lookahead = 0.15;
       for (let i = startCursor; i < this.realNotes.length; i++) {
         const note = this.realNotes[i];
         if (note.time > time + lookahead) break; // sorted by note.time ascending!
         const st = this.noteStatuses[note.id];
         if (st === JudgeStatus.Perfect) continue;
 
-        // Pre-schedule hitsound cleanly on WebAudio timeline before visual hit frame arrives
+        // Pre-schedule hitsound cleanly on WebAudio BGM sample timeline before visual hit frame arrives
         if (st === JudgeStatus.NotJudged && this.noteSfxScheduled[note.id] === 0 && cb.onScheduleSfx) {
-          const delay = Math.max(0, note.time - time);
           this.noteSfxScheduled[note.id] = 1;
-          cb.onScheduleSfx(note, delay);
+          cb.onScheduleSfx(note);
         }
 
         if (note.time > time) continue;
@@ -549,7 +549,7 @@ export class JudgeEngine {
         this.noteStatuses[n.id] = JudgeStatus.Perfect;
         this.recordJudge(JudgeStatus.Perfect, 0);
         const pos = this.noteWorldPos(n, getLinePose(n.lineIndex), aspect);
-        cb.onHit?.(n, true, pos.x, pos.y, pos.rot);
+        cb.onHit?.(n, true, pos.x, pos.y, pos.rot, this.noteSfxScheduled[n.id] === 1);
         continue;
       }
 
@@ -560,7 +560,7 @@ export class JudgeEngine {
         continue;
       }
 
-      // Drag: Phira Pre-judge in [-160ms, +160ms]; settles Perfect at note.time (or immediately if already >= note.time)
+      // Drag: Phira Pre-judge in [-160ms, +160ms]; pre-schedule hitsound on exact BGM beat sample!
       if (n.kind === NoteKind.Drag && this.notePreJudged[n.id] === 0) {
         const pose = getLinePose(n.lineIndex);
         let hit = keyHeld;
@@ -579,11 +579,14 @@ export class JudgeEngine {
             this.recordJudge(JudgeStatus.Perfect, 0);
             const pos = this.noteWorldPos(n, pose, aspect);
             cb.onHit?.(n, true, pos.x, pos.y, pos.rot);
+          } else if (this.noteSfxScheduled[n.id] === 0 && cb.onScheduleSfx) {
+            this.noteSfxScheduled[n.id] = 1;
+            cb.onScheduleSfx(n);
           }
         }
       }
 
-      // Flick: Phira Pre-judge in [-160ms, +160ms] with continuous direction-reversal reset
+      // Flick: Phira Pre-judge in [-160ms, +160ms] with continuous direction-reversal reset & pre-scheduled hitsound
       if (n.kind === NoteKind.Flick && this.notePreJudged[n.id] === 0) {
         const pose = getLinePose(n.lineIndex);
         let hit = keyHeld;
@@ -611,6 +614,9 @@ export class JudgeEngine {
             this.recordJudge(JudgeStatus.Perfect, 0);
             const pos = this.noteWorldPos(n, pose, aspect);
             cb.onHit?.(n, true, pos.x, pos.y, pos.rot);
+          } else if (this.noteSfxScheduled[n.id] === 0 && cb.onScheduleSfx) {
+            this.noteSfxScheduled[n.id] = 1;
+            cb.onScheduleSfx(n);
           }
         }
       }

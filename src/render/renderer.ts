@@ -738,11 +738,13 @@ export class ChartRenderer {
           );
         }
       } else if (line.kind.type === 'normal') {
-        // Exact RPE/Phire normal line dimensions: 4000 x 7.5 RPE px in 1350x900 space
+        // Exact RPE/Phire normal line dimensions: 4000 x 7.5 RPE px in 1350x900 space.
+        // Rendered with soft-feathered GL_LINEAR lineTex (+25% quad padding for transparent AA fringes)
+        // so slow vertical/rotational line motion stays silky sub-pixel smooth even with MSAA off!
         const halfLen = (2000 / 675) * aspect * pose.scaleX;
-        const halfThick = (7.5 / 900) * pose.scaleY;
+        const halfThick = (7.5 / 900) * pose.scaleY * (16 / 12.5);
         this.batcher.drawTransformedRect(
-          this.batcher.whiteTex.tex,
+          this.batcher.lineTex.tex,
           wx,
           wy,
           pose.cos,

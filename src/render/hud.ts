@@ -124,14 +124,15 @@ export class HudOverlay {
       ctx.restore();
     };
 
-    // 1. Top progress bar (Phira exact style: clearly visible translucent fill + crisp white head cap)
+    // 1. Top progress bar (Phigros/Phira bold top bar with crisp white leading cap)
     const progress = hud.duration > 0 ? Math.max(0, Math.min(1, hud.time / hud.duration)) : 0;
-    const barH = Math.max(5, Math.round(9 * scale));
+    const barH = Math.max(8, Math.round(h * 0.0155));
+    const tipW = Math.max(5, Math.round(h * 0.008));
     applyAttach('bar', 0, barH * 0.5, (col) => {
-      ctx.fillStyle = col === '#ffffff' ? 'rgba(255, 255, 255, 0.58)' : col;
+      ctx.fillStyle = col === '#ffffff' ? 'rgba(255, 255, 255, 0.62)' : col;
       ctx.fillRect(0, 0, w * progress, barH);
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(Math.max(0, w * progress - 2.5 * scale), 0, Math.max(4, 5 * scale), barH);
+      ctx.fillRect(Math.max(0, w * progress - tipW * 0.5), 0, tipW, barH);
     });
 
     // Practice range highlight on progress bar

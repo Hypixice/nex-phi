@@ -419,8 +419,10 @@ export class PhiPlayer {
         this.input,
         (li) => this.renderer.getLineWorldPose(li),
         {
-          onScheduleSfx: (note, delaySec) => {
-            this.audio.playHitSound(note.kind, note.hitsound, delaySec);
+          onScheduleSfx: (note) => {
+            const chartOff = this.chart?.meta.offset ?? 0;
+            const userOff = this.config.chartOffsetMs / 1000;
+            this.audio.playHitSoundAtSongTime(note.kind, note.hitsound, note.time + chartOff + userOff);
           },
           onHit: (note, perfect, wx, wy, rot, skipSfx) => {
             if (!skipSfx) {

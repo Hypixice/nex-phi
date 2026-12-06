@@ -56,6 +56,8 @@ const VBO_RING_SIZE = 16;
 export class GL2Batcher {
   public readonly gl: WebGL2RenderingContext;
   public readonly whiteTex: GLTexture;
+  /** Soft-feathered 1x16 GL_LINEAR texture for sub-pixel anti-aliased judge lines (zero MSAA cost!). */
+  public readonly lineTex: GLTexture;
   public readonly maxTexSize: number;
   public readonly rendererInfo: string;
   public readonly isSoftwareRenderer: boolean;
@@ -166,6 +168,24 @@ export class GL2Batcher {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     this.whiteTex = { tex: white, width: 1, height: 1 };
 
+    // 1x16 linear-filtered feathered strip for smooth sub-pixel anti-aliased judge line movement/rotation
+    const linePixels = new Uint8Array(16 * 4);
+    const lineAlphas = [0, 96, 225, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 225, 96, 0];
+    for (let i = 0; i < 16; i++) {
+      linePixels[i * 4] = 255;
+      linePixels[i * 4 + 1] = 255;
+      linePixels[i * 4 + 2] = 255;
+      linePixels[i * 4 + 3] = lineAlphas[i];
+    }
+    const lineT = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, lineT);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 16, 0, gl.RGBA, gl.UNSIGNED_BYTE, linePixels);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.lineTex = { tex: lineT, width: 1, height: 16 };
+
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   }
@@ -247,7 +267,7 @@ export class GL2Batcher {
   }
 
   public deleteTexture(glTex: GLTexture | null | undefined): void {
-    if (!glTex || glTex === this.whiteTex) return;
+    if (!glTex || glTex === this.whiteTex || glTex === this.lineTex) return;
     this.gl.deleteTexture(glTex.tex);
   }
 
@@ -412,6 +432,7 @@ export class GL2Batcher {
     this.deleteFbo(this.fboA);
     this.deleteFbo(this.fboB);
     gl.deleteTexture(this.whiteTex.tex);
+    gl.deleteTexture(this.lineTex.tex);
     for (let i = 0; i < this.vbos.length; i++) {
       gl.deleteBuffer(this.vbos[i]);
       gl.deleteVertexArray(this.vaos[i]);
