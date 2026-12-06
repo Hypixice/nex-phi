@@ -59,6 +59,7 @@ interface RawRpeExtended {
   colorEvents?: RawRpeEvent<[number, number, number]>[];
   inclineEvents?: RawRpeEvent<number>[];
   textEvents?: RawRpeEvent<string>[];
+  paintEvents?: RawRpeEvent<number>[];
   gifEvents?: RawRpeEvent<number>[];
 }
 
@@ -139,6 +140,8 @@ interface RawRpeChart {
     level?: string;
     offset?: number;
     RPEVersion?: number;
+    song?: string;
+    background?: string;
   };
   BPMList?: Array<{ startTime: BeatTuple | number; bpm: number }>;
   judgeLineList?: RawRpeLine[];
@@ -428,19 +431,22 @@ export function parseRpeChart(raw: RawRpeChart): Chart {
     const color = convertColorTrack(ext?.colorEvents, bpm, bpmFactor);
     const incline = convertNumberTrack(ext?.inclineEvents, bpm, bpmFactor, 0, (v) => v * DEG2RAD);
     const text = convertTextTrack(ext?.textEvents, bpm, bpmFactor);
+    const paint = convertNumberTrack(ext?.paintEvents, bpm, bpmFactor, -1, (v) => v);
     const gifProgress = convertNumberTrack(ext?.gifEvents, bpm, bpmFactor, 0, (v) => v);
 
-    // Determine line visual kind
+    // Determine line visual kind (matches Phira: paint > text > normal when Texture is line.png)
     let kind: LineKind = { type: 'normal' };
     const texName = typeof rl.Texture === 'string' ? rl.Texture.trim() : '';
-    if (text.keyframes.length > 0) {
-      kind = { type: 'text' };
-    } else if (texName && texName.toLowerCase() !== 'line.png') {
+    if (texName && texName.toLowerCase() !== 'line.png') {
       if (rl.isGif || texName.toLowerCase().endsWith('.gif')) {
         kind = { type: 'gif', imageName: texName };
       } else {
         kind = { type: 'texture', imageName: texName };
       }
+    } else if (paint.keyframes.length > 0) {
+      kind = { type: 'paint' };
+    } else if (text.keyframes.length > 0) {
+      kind = { type: 'text' };
     }
 
     const rawNotes = rl.notes ?? [];
@@ -508,6 +514,7 @@ export function parseRpeChart(raw: RawRpeChart): Chart {
       color,
       incline,
       text,
+      paint,
       gifProgress,
       alphaControl: convertControl(rl.alphaControl, 'alpha', 1),
       posControl: convertControl(rl.posControl, 'pos', 1),
@@ -597,6 +604,8 @@ export function parseRpeChart(raw: RawRpeChart): Chart {
       level: meta.level ?? '',
       // RPE META.offset is in milliseconds
       offset: (Number(meta.offset) || 0) / 1000,
+      song: meta.song || undefined,
+      background: meta.background || undefined,
     },
     bpmSegments: bpm.segments,
     lines,

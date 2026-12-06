@@ -60,6 +60,16 @@ interface TextCacheEntry {
   tex: GLTexture;
 }
 
+interface PaintCanvasEntry {
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  tex: GLTexture;
+  hasPaint: boolean;
+  prevX: number;
+  prevY: number;
+  hasPrev: boolean;
+}
+
 /**
  * Phira-aligned WebGL2 Chart Renderer.
  * - Hierarchical parent-child line transforms evaluated dynamically (no O(N^2) father baking!).
@@ -86,6 +96,8 @@ export class ChartRenderer {
   private bgTex: GLTexture | null = null;
   private customTextures = new Map<string, GLTexture>();
   private textTextures = new Map<number, TextCacheEntry>();
+  private paintStates = new Map<number, PaintCanvasEntry>();
+  private lastRenderTime = -1e9;
   private videoElements = new Map<string, { el: HTMLVideoElement; tex: GLTexture | null }>();
   private fontFamily = '"Phigros", "Noto Sans SC", system-ui, sans-serif';
 
@@ -139,7 +151,18 @@ export class ChartRenderer {
     this.batcher.deleteTexture(this.bgTex);
     this.bgTex = null;
     if (!blob) return;
-    const bmp = await createImageBitmap(blob);
+    let bmp: ImageBitmap | null = null;
+    try {
+      // Downscale oversized 4K+ backgrounds during decode when blurring to avoid memory spikes
+      bmp = blur
+        ? await createImageBitmap(blob, { resizeWidth: 960, resizeQuality: 'medium' }).catch(() =>
+            createImageBitmap(blob),
+          )
+        : await createImageBitmap(blob);
+    } catch {
+      return;
+    }
+    if (!bmp) return;
     if (blur) {
       // Pre-blur once on offscreen canvas with Phigros-style silky high Gaussian blur (zero per-frame cost)
       const c = document.createElement('canvas');
@@ -242,6 +265,11 @@ export class ChartRenderer {
       this.batcher.deleteTexture(entry.tex);
     }
     this.textTextures.clear();
+    for (const entry of this.paintStates.values()) {
+      this.batcher.deleteTexture(entry.tex);
+    }
+    this.paintStates.clear();
+    this.lastRenderTime = -1e9;
     for (const v of this.videoElements.values()) {
       v.el.pause();
       URL.revokeObjectURL(v.el.src);
@@ -259,6 +287,11 @@ export class ChartRenderer {
       this.batcher.deleteTexture(entry.tex);
     }
     this.textTextures.clear();
+    for (const entry of this.paintStates.values()) {
+      this.batcher.deleteTexture(entry.tex);
+    }
+    this.paintStates.clear();
+    this.lastRenderTime = -1e9;
   }
 
   public spawnHitFx(x: number, y: number, rot: number, time: number, perfect: boolean): void {
@@ -514,6 +547,19 @@ export class ChartRenderer {
           ? [0.64, 0.91, 1.0]
           : [1.0, 1.0, 1.0];
 
+    // Clear persistent paint canvases on seek backwards / restart
+    if (time < this.lastRenderTime - 0.05) {
+      for (const entry of this.paintStates.values()) {
+        if (entry.hasPaint) {
+          entry.ctx.clearRect(0, 0, entry.canvas.width, entry.canvas.height);
+          this.batcher.updateTexture(entry.tex, entry.canvas);
+          entry.hasPaint = false;
+        }
+        entry.hasPrev = false;
+      }
+    }
+    this.lastRenderTime = time;
+
     // 4. Draw Judge Lines (sorted by zOrder, index)
     for (let oi = 0; oi < this.sortedLineOrder.length; oi++) {
       const li = this.sortedLineOrder[oi];
@@ -522,14 +568,94 @@ export class ChartRenderer {
       if (line.attachUI && line.kind.type === 'normal') continue;
       const pose = this.linePoses[li];
       const alpha = Math.max(0, Math.min(1, pose.alpha));
-      if (alpha <= 0.002) continue;
+      // Paint lines must evaluate every frame even when alpha is 0 (so paintSize <= 0 clears the canvas!)
+      if (line.kind.type !== 'paint' && alpha <= 0.002) continue;
 
       const wx = pose.x * aspect;
       const wy = pose.y;
       const hasColorEv = line.color.keyframes.length > 0;
       const col = hasColorEv ? evalRgbTrack(line.color, time) : defaultLineColor;
 
-      if (line.kind.type === 'normal') {
+      if (line.kind.type === 'paint') {
+        const paintSize = evalNumberTrack(line.paint, time);
+        let entry = this.paintStates.get(li);
+        if (paintSize <= 0) {
+          if (entry && entry.hasPaint) {
+            entry.ctx.clearRect(0, 0, entry.canvas.width, entry.canvas.height);
+            this.batcher.updateTexture(entry.tex, entry.canvas);
+            entry.hasPaint = false;
+          }
+          if (entry) entry.hasPrev = false;
+        } else {
+          if (!entry) {
+            const pw = 1024;
+            const ph = Math.max(256, Math.round(pw / Math.max(0.5, aspect)));
+            const canvas = document.createElement('canvas');
+            canvas.width = pw;
+            canvas.height = ph;
+            const ctx = canvas.getContext('2d')!;
+            const tex = this.batcher.createTexture(canvas);
+            entry = { canvas, ctx, tex, hasPaint: false, prevX: 0, prevY: 0, hasPrev: false };
+            this.paintStates.set(li, entry);
+          }
+          const cw = entry.canvas.width;
+          const ch = entry.canvas.height;
+          const cx = (pose.x * 0.5 + 0.5) * cw;
+          const cy = (0.5 - pose.y * 0.5) * ch;
+          const rPx = Math.max(0.5, (paintSize / 1350) * cw);
+          const pAlpha = Math.max(0, Math.min(1, alpha * 2.55));
+          if (pAlpha > 0.002) {
+            const cr = Math.round(col[0] * 255);
+            const cg = Math.round(col[1] * 255);
+            const cb = Math.round(col[2] * 255);
+            const style = `rgba(${cr},${cg},${cb},${pAlpha.toFixed(3)})`;
+            const ctx = entry.ctx;
+            ctx.fillStyle = style;
+            ctx.strokeStyle = style;
+            if (entry.hasPrev) {
+              const dx = cx - entry.prevX;
+              const dy = cy - entry.prevY;
+              if (dx * dx + dy * dy > 0.25 && dx * dx + dy * dy < cw * cw * 0.25) {
+                ctx.lineWidth = rPx * 2;
+                ctx.lineCap = 'round';
+                ctx.beginPath();
+                ctx.moveTo(entry.prevX, entry.prevY);
+                ctx.lineTo(cx, cy);
+                ctx.stroke();
+              }
+            }
+            ctx.beginPath();
+            ctx.arc(cx, cy, rPx, 0, Math.PI * 2);
+            ctx.fill();
+            entry.hasPaint = true;
+            this.batcher.updateTexture(entry.tex, entry.canvas);
+          }
+          entry.prevX = cx;
+          entry.prevY = cy;
+          entry.hasPrev = true;
+        }
+        if (entry && entry.hasPaint) {
+          this.batcher.drawTransformedRect(
+            entry.tex.tex,
+            0,
+            0,
+            1,
+            0,
+            -aspect,
+            -1,
+            aspect,
+            1,
+            0,
+            0,
+            1,
+            1,
+            1,
+            1,
+            1,
+            1,
+          );
+        }
+      } else if (line.kind.type === 'normal') {
         // Exact RPE/Phire normal line dimensions: 4000 x 7.5 RPE px in 1350x900 space
         const halfLen = (2000 / 675) * aspect * pose.scaleX;
         const halfThick = (7.5 / 900) * pose.scaleY;

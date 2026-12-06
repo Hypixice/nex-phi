@@ -18,6 +18,12 @@ export class AudioEngine {
 
   private musicBuffer: AudioBuffer | null = null;
   private musicSource: AudioBufferSourceNode | null = null;
+  /** Streaming HTMLAudioElement fallback for long/large tracks (>12MB) or tracks rejected by decodeAudioData. */
+  private streamAudio: HTMLAudioElement | null = null;
+  private streamNode: MediaElementAudioSourceNode | null = null;
+  private streamUrl: string | null = null;
+  private streamDuration = 0;
+  private streamLeadTimer: number | null = null;
 
   private sfxBuffers = new Map<string, AudioBuffer>();
   private fallbackClick: AudioBuffer | null = null;
@@ -123,15 +129,85 @@ export class AudioEngine {
   }
 
   public async loadMusic(bytes: ArrayBuffer): Promise<number> {
+    this.clearMusic();
     const ctx = this.ensureContext();
-    const copy = bytes.slice(0);
-    this.musicBuffer = await ctx.decodeAudioData(copy);
-    return this.musicBuffer.duration;
+    // Large/long tracks (>12MB, e.g. 8-minute 320kbps MP3s) use streaming HTMLAudioElement
+    // to avoid 150MB+ raw PCM memory spikes or Chromium decodeAudioData failures.
+    if (bytes.byteLength <= 12 * 1024 * 1024) {
+      try {
+        this.musicBuffer = await ctx.decodeAudioData(bytes.slice(0));
+        return this.musicBuffer.duration;
+      } catch {
+        // Retry once after stripping ID3v2 header (fixes MP3s with embedded MJPEG album art)
+        const u8 = new Uint8Array(bytes);
+        if (u8.length > 10 && u8[0] === 0x49 && u8[1] === 0x44 && u8[2] === 0x33) {
+          const tagSize =
+            ((u8[6] & 0x7f) << 21) |
+            ((u8[7] & 0x7f) << 14) |
+            ((u8[8] & 0x7f) << 7) |
+            (u8[9] & 0x7f);
+          const off = 10 + tagSize;
+          if (off < u8.length - 64) {
+            try {
+              this.musicBuffer = await ctx.decodeAudioData(bytes.slice(off));
+              return this.musicBuffer.duration;
+            } catch {
+              // Fall through to streaming HTMLAudioElement
+            }
+          }
+        }
+      }
+    }
+    return this.loadStreamingMusic(bytes, ctx);
+  }
+
+  private async loadStreamingMusic(bytes: ArrayBuffer, ctx: AudioContext): Promise<number> {
+    const blob = new Blob([bytes]);
+    const url = URL.createObjectURL(blob);
+    const el = new Audio();
+    el.preload = 'auto';
+    el.src = url;
+    const dur = await new Promise<number>((resolve) => {
+      let done = false;
+      const finish = (d: number) => {
+        if (done) return;
+        done = true;
+        resolve(Number.isFinite(d) && d > 0 ? d : 0);
+      };
+      el.addEventListener('loadedmetadata', () => finish(el.duration), { once: true });
+      el.addEventListener('error', () => finish(0), { once: true });
+      window.setTimeout(() => finish(el.duration || 0), 5000);
+    });
+    const node = ctx.createMediaElementSource(el);
+    node.connect(this.musicLowpass ?? this.musicGain!);
+    this.streamAudio = el;
+    this.streamNode = node;
+    this.streamUrl = url;
+    this.streamDuration = dur;
+    return dur;
   }
 
   public clearMusic(): void {
     this.stop();
     this.musicBuffer = null;
+    if (this.streamNode) {
+      try {
+        this.streamNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.streamNode = null;
+    }
+    if (this.streamAudio) {
+      this.streamAudio.pause();
+      this.streamAudio.src = '';
+      this.streamAudio = null;
+    }
+    if (this.streamUrl) {
+      URL.revokeObjectURL(this.streamUrl);
+      this.streamUrl = null;
+    }
+    this.streamDuration = 0;
   }
 
   public async registerHitSound(key: string, bytes: ArrayBuffer): Promise<void> {
@@ -150,7 +226,7 @@ export class AudioEngine {
   }
 
   public get duration(): number {
-    return this.musicBuffer ? this.musicBuffer.duration : 0;
+    return this.musicBuffer ? this.musicBuffer.duration : this.streamDuration;
   }
 
   public get isPlaying(): boolean {
@@ -210,6 +286,25 @@ export class AudioEngine {
         this.startCtxTime = now;
       }
       this.musicSource = src;
+    } else if (this.streamAudio) {
+      const ctx = this.ensureContext();
+      const el = this.streamAudio;
+      el.playbackRate = this.playbackRate;
+      this.startCtxTime = ctx.currentTime;
+      if (fromSec < 0) {
+        const delayMs = Math.max(0, (-fromSec / this.playbackRate) * 1000);
+        el.currentTime = 0;
+        this.streamLeadTimer = window.setTimeout(() => {
+          this.streamLeadTimer = null;
+          if (this.playing && this.streamAudio === el) {
+            el.currentTime = 0;
+            void el.play().catch(() => {});
+          }
+        }, delayMs);
+      } else if (this.streamDuration <= 0 || fromSec < this.streamDuration) {
+        el.currentTime = fromSec;
+        void el.play().catch(() => {});
+      }
     } else {
       this.virtualStartMs = performance.now();
     }
@@ -243,6 +338,13 @@ export class AudioEngine {
   }
 
   private stopSource(): void {
+    if (this.streamLeadTimer !== null) {
+      window.clearTimeout(this.streamLeadTimer);
+      this.streamLeadTimer = null;
+    }
+    if (this.streamAudio) {
+      this.streamAudio.pause();
+    }
     if (this.musicSource) {
       try {
         this.musicSource.stop();
@@ -271,6 +373,21 @@ export class AudioEngine {
       }
       const elapsed = Math.max(0, this.ctx.currentTime - this.startCtxTime - latency);
       const t = this.offsetAtStart + elapsed * this.playbackRate;
+      if (this.audioStable && t < this.lastReportedTime && this.lastReportedTime - t < 0.05) {
+        return this.lastReportedTime;
+      }
+      this.lastReportedTime = t;
+      return t;
+    }
+
+    if (this.streamAudio && this.ctx) {
+      if (this.streamLeadTimer !== null) {
+        const elapsed = Math.max(0, this.ctx.currentTime - this.startCtxTime);
+        const t = this.offsetAtStart + elapsed * this.playbackRate;
+        this.lastReportedTime = t;
+        return t;
+      }
+      const t = this.streamAudio.currentTime;
       if (this.audioStable && t < this.lastReportedTime && this.lastReportedTime - t < 0.05) {
         return this.lastReportedTime;
       }

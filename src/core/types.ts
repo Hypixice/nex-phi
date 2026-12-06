@@ -133,6 +133,7 @@ export type LineKind =
   | { type: 'normal' }
   | { type: 'texture'; imageName: string }
   | { type: 'gif'; imageName: string }
+  | { type: 'paint' }
   | { type: 'text' };
 
 export interface AnimTrackData<T> {
@@ -174,6 +175,7 @@ export interface JudgeLine {
   color: AnimTrackData<RGB>;
   incline: AnimTrackData<number>;
   text: AnimTrackData<string>;
+  paint: AnimTrackData<number>;
   gifProgress: AnimTrackData<number>;
   /** RPE note distance control curves. */
   alphaControl?: ControlPoint[];
@@ -291,6 +293,10 @@ export interface ChartMeta {
   offset: number;
   /** Optional aspect ratio override from chart/extra. */
   aspectRatio?: number;
+  /** Optional audio filename from RPE META.song */
+  song?: string;
+  /** Optional background filename from RPE META.background */
+  background?: string;
 }
 
 export interface Chart {

@@ -190,8 +190,8 @@ export async function loadChartArchive(
     }
   }
 
-  // 4. Identify main music & background illustration
-  let audioPath = findEntry(info.music);
+  // 4. Identify main music & background illustration (info.yml/txt -> RPE META -> archive fallback)
+  let audioPath = findEntry(info.music) ?? findEntry(chart.meta.song);
   if (!audioPath) {
     for (const p of entries.keys()) {
       if (AUDIO_EXTS.has(extOf(p))) {
@@ -201,7 +201,7 @@ export async function loadChartArchive(
     }
   }
 
-  let bgPath = findEntry(info.illustration);
+  let bgPath = findEntry(info.illustration) ?? findEntry(chart.meta.background);
   if (!bgPath) {
     // Pick first image not referenced as a custom line texture
     const lineTexSet = new Set<string>();

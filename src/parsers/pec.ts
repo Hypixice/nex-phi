@@ -262,6 +262,7 @@ export function parsePecChart(text: string): Chart {
       color: { keyframes: [], defaultValue: [1, 1, 1] },
       incline: { keyframes: [], defaultValue: 0 },
       text: { keyframes: [], defaultValue: '' },
+      paint: { keyframes: [], defaultValue: -1 },
       gifProgress: { keyframes: [], defaultValue: 0 },
       notes,
       speedTimeline,
