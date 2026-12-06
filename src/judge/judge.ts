@@ -20,7 +20,8 @@ export const LANE_HIT_HALF_WIDTH = 0.22; // Generous Phira-like horizontal lane 
 export const FLICK_SPEED_THRESHOLD = 0.01;
 
 export interface JudgeCallbacks {
-  onHit?: (note: Note, perfect: boolean, worldX: number, worldY: number, rot: number) => void;
+  onHit?: (note: Note, perfect: boolean, worldX: number, worldY: number, rot: number, skipSfx?: boolean) => void;
+  onScheduleSfx?: (note: Note, delaySec: number) => void;
   onHoldTick?: (note: Note, worldX: number, worldY: number, rot: number) => void;
   onBad?: (note: Note, worldX: number, worldY: number, rot: number) => void;
 }
@@ -36,6 +37,7 @@ export class JudgeEngine {
   public noteStatuses: Uint8Array = new Uint8Array(0);
   /** Phira-style Pre-judge buffer for Drag & Flick (1 = pre-judged, settles Perfect at note.time). */
   private notePreJudged: Uint8Array = new Uint8Array(0);
+  private noteSfxScheduled: Uint8Array = new Uint8Array(0);
   private holdHeadPerfect: Uint8Array = new Uint8Array(0);
   private holdLastFxTime: Float64Array = new Float64Array(0);
 
@@ -69,6 +71,7 @@ export class JudgeEngine {
     this.activeCursor = 0;
     this.noteStatuses = new Uint8Array(maxId + 1);
     this.notePreJudged = new Uint8Array(maxId + 1);
+    this.noteSfxScheduled = new Uint8Array(maxId + 1);
     this.holdHeadPerfect = new Uint8Array(maxId + 1);
     this.holdLastFxTime = new Float64Array(maxId + 1);
 
@@ -264,6 +267,67 @@ export class JudgeEngine {
   }
 
   /**
+   * Zero-frame-delay manual Tap/Hold judgement invoked immediately inside DOM `pointerdown`.
+   * Eliminates up to 16.6ms of rAF wait before playing hitsounds on touch tablets!
+   */
+  public judgeImmediatePointer(
+    p: PointerState,
+    time: number,
+    aspect: number,
+    config: PlayConfig,
+    getLinePose: (lineIndex: number) => LineWorldPose | undefined,
+    cb: JudgeCallbacks,
+    capturedNoisePointers?: Set<number>,
+  ): void {
+    const chart = this.chart;
+    if (!chart || config.autoplay || p.consumedPress) return;
+    if (
+      config.noiseEnabled &&
+      config.noiseMechanic &&
+      chart.noiseAreas.length > 0 &&
+      (capturedNoisePointers?.has(p.id) || isPointBlockedByNoise(chart.noiseAreas, time, p.nx, p.ny, aspect))
+    ) {
+      return;
+    }
+
+    let bestNote: Note | null = null;
+    let bestTier = 99;
+    let bestNoteTime = Infinity;
+    let bestLaneDist = Infinity;
+
+    for (let i = this.activeCursor; i < this.realNotes.length; i++) {
+      const n = this.realNotes[i];
+      if (this.noteStatuses[n.id] !== JudgeStatus.NotJudged) continue;
+      if (n.kind !== NoteKind.Tap && n.kind !== NoteKind.Hold) continue;
+      const dt = time - n.time;
+      if (dt < -JUDGE_BAD) break;
+      if (dt > JUDGE_GOOD) continue;
+      if (n.kind === NoteKind.Hold && dt < -JUDGE_GOOD) continue;
+
+      const laneDist = this.pointerLaneDist(p, n, getLinePose(n.lineIndex), time, aspect);
+      if (laneDist === null) continue;
+
+      const tier = dt >= -JUDGE_GOOD ? 0 : 1;
+      if (
+        tier < bestTier ||
+        (tier === bestTier &&
+          (n.time < bestNoteTime - 0.001 ||
+            (Math.abs(n.time - bestNoteTime) <= 0.001 && laneDist < bestLaneDist)))
+      ) {
+        bestTier = tier;
+        bestNoteTime = n.time;
+        bestLaneDist = laneDist;
+        bestNote = n;
+      }
+    }
+
+    if (bestNote) {
+      p.consumedPress = true;
+      this.applyTapOrHoldHead(bestNote, time - bestNote.time, time, aspect, getLinePose, cb);
+    }
+  }
+
+  /**
    * Advance judgement for frame at exact song `time`.
    */
   public update(
@@ -303,13 +367,23 @@ export class JudgeEngine {
     }
     const startCursor = this.activeCursor;
 
-    // 1. Autoplay fast path
+    // 1. Autoplay fast path (with 55ms WebAudio lookahead hitsound scheduling for sample-accurate beat alignment!)
     if (config.autoplay) {
+      const lookahead = 0.055;
       for (let i = startCursor; i < this.realNotes.length; i++) {
         const note = this.realNotes[i];
-        if (note.time > time) break; // sorted by note.time ascending!
+        if (note.time > time + lookahead) break; // sorted by note.time ascending!
         const st = this.noteStatuses[note.id];
         if (st === JudgeStatus.Perfect) continue;
+
+        // Pre-schedule hitsound cleanly on WebAudio timeline before visual hit frame arrives
+        if (st === JudgeStatus.NotJudged && this.noteSfxScheduled[note.id] === 0 && cb.onScheduleSfx) {
+          const delay = Math.max(0, note.time - time);
+          this.noteSfxScheduled[note.id] = 1;
+          cb.onScheduleSfx(note, delay);
+        }
+
+        if (note.time > time) continue;
 
         if (note.kind === NoteKind.Hold) {
           if (st === JudgeStatus.NotJudged && time >= note.time) {
@@ -317,7 +391,7 @@ export class JudgeEngine {
             this.holdHeadPerfect[note.id] = 1;
             this.holdLastFxTime[note.id] = time;
             const pos = this.noteWorldPos(note, getLinePose(note.lineIndex), aspect);
-            cb.onHit?.(note, true, pos.x, pos.y, pos.rot);
+            cb.onHit?.(note, true, pos.x, pos.y, pos.rot, this.noteSfxScheduled[note.id] === 1);
           } else if (st === JudgeStatus.Holding) {
             if (time - this.holdLastFxTime[note.id] >= holdFxInterval) {
               this.holdLastFxTime[note.id] = time;
@@ -333,7 +407,7 @@ export class JudgeEngine {
           this.noteStatuses[note.id] = JudgeStatus.Perfect;
           this.recordJudge(JudgeStatus.Perfect, 0);
           const pos = this.noteWorldPos(note, getLinePose(note.lineIndex), aspect);
-          cb.onHit?.(note, true, pos.x, pos.y, pos.rot);
+          cb.onHit?.(note, true, pos.x, pos.y, pos.rot, this.noteSfxScheduled[note.id] === 1);
         }
       }
       input.endFrame();

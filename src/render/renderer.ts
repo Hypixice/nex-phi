@@ -478,6 +478,19 @@ export class ChartRenderer {
     return tex;
   }
 
+  /** Precompute all judge line world poses (used before judgement so hitsounds & HitFX fire with 0-frame lag). */
+  public prepareLinePoses(chart: Chart, time: number, aspect: number): void {
+    this.poseComputed.fill(0);
+    this.uiTransforms.clear();
+    for (let i = 0; i < chart.lines.length; i++) {
+      const pose = this.computeLinePose(chart, i, time, aspect);
+      const ui = chart.lines[i].attachUI;
+      if (ui) {
+        this.uiTransforms.set(ui, pose);
+      }
+    }
+  }
+
   /**
    * Render one full frame of the chart.
    */
@@ -489,6 +502,7 @@ export class ChartRenderer {
     comboState: 'ap' | 'fc' | 'normal',
     playing: boolean,
     noiseTouches: NoiseTouchPoint[] = [],
+    posesPrepared = false,
   ): void {
     const gl = this.batcher.gl;
     const width = gl.drawingBufferWidth;
@@ -597,15 +611,9 @@ export class ChartRenderer {
       }
     }
 
-    // 3. Compute all line world poses dynamically (O(N))
-    this.poseComputed.fill(0);
-    this.uiTransforms.clear();
-    for (let i = 0; i < chart.lines.length; i++) {
-      const pose = this.computeLinePose(chart, i, time, aspect);
-      const ui = chart.lines[i].attachUI;
-      if (ui) {
-        this.uiTransforms.set(ui, pose);
-      }
+    // 3. Compute all line world poses dynamically (O(N)) unless already prepared for this frame's judge pass
+    if (!posesPrepared) {
+      this.prepareLinePoses(chart, time, aspect);
     }
 
     // Standard note half-width in isotropic world units (height = 2.0):

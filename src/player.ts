@@ -111,6 +111,32 @@ export class PhiPlayer {
       onAnyInteraction: () => {
         void this.audio.unlock();
       },
+      onImmediatePointerDown: (ptr) => {
+        if (this.state !== 'playing' || !this.chart || this.config.autoplay) return;
+        const now = performance.now();
+        const t = this.getChartTime(now);
+        const aspect = this.glCanvas.width / Math.max(1, this.glCanvas.height);
+        this.renderer.prepareLinePoses(this.chart, t, aspect);
+        this.judge.judgeImmediatePointer(
+          ptr,
+          t,
+          aspect,
+          this.config,
+          (li) => this.renderer.getLineWorldPose(li),
+          {
+            onHit: (note, perfect, wx, wy, rot) => {
+              this.audio.playHitSound(note.kind, note.hitsound);
+              if (this.config.hitFxEnabled) {
+                this.renderer.spawnHitFx(wx, wy, rot, t, perfect, note.tintHitEffects);
+              }
+            },
+            onBad: (note, wx, wy, rot) => {
+              this.renderer.spawnBadEffect(wx, wy, rot, t, note.size, note.highlight);
+            },
+          },
+          this.capturedNoisePointers,
+        );
+      },
     });
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
@@ -125,6 +151,10 @@ export class PhiPlayer {
 
   public resize(): void {
     const rect = this.container.getBoundingClientRect();
+    const isCoarsePointer =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches;
     let baseDpr = Math.min(window.devicePixelRatio || 1, 2);
     if (this.renderer.batcher.isSoftwareRenderer) {
       // Automatically cap software WebGL2 (SwiftShader/llvmpipe) to keep frames playable
@@ -133,9 +163,14 @@ export class PhiPlayer {
     const dpr = baseDpr * this.config.renderScale;
     const w = Math.max(1, Math.round(rect.width * dpr));
     const h = Math.max(1, Math.round(rect.height * dpr));
-    const hudDpr = this.config.renderScale < 0.9 || this.renderer.batcher.isSoftwareRenderer ? Math.min(1, baseDpr) : baseDpr;
-    const hw = Math.max(1, Math.round(rect.width * hudDpr));
-    const hh = Math.max(1, Math.round(rect.height * hudDpr));
+    // Cap Canvas2D HUD backing resolution on tablets so score/combo redraws never stall GPU compositing
+    const hudMaxW = isCoarsePointer || this.config.renderScale < 0.9 ? 960 : 1920;
+    const hudScale = Math.min(
+      this.config.renderScale < 0.9 || isCoarsePointer || this.renderer.batcher.isSoftwareRenderer ? 1 : baseDpr,
+      hudMaxW / Math.max(1, rect.width),
+    );
+    const hw = Math.max(1, Math.round(rect.width * hudScale));
+    const hh = Math.max(1, Math.round(rect.height * hudScale));
     if (this.glCanvas.width !== w || this.glCanvas.height !== h) {
       this.glCanvas.width = w;
       this.glCanvas.height = h;
@@ -369,17 +404,14 @@ export class PhiPlayer {
 
   private startLoop(): void {
     this.stopLoop();
-    const tick = (frameTs: number) => {
+    const tick = () => {
       if (this.state !== 'playing' || !this.chart) return;
-      // Use browser's vsync frame timestamp for jitter-free note motion locked to 60/120Hz display refresh
-      const perfNow = Number.isFinite(frameTs) && frameTs > 0 ? frameTs : performance.now();
-      const t = this.getChartTime(perfNow);
+      const now = performance.now();
+      const t = this.getChartTime(now);
       const aspect = this.glCanvas.width / Math.max(1, this.glCanvas.height);
 
-      // Render first so linePoses are freshly computed for this frame's exact timestamp
-      this.renderFrame(t);
-
-      // Run judge against exact frame linePoses
+      // 1. Prepare exact line poses first -> 2. Run judge BEFORE render (0-frame HitFX & hitsound lag!)
+      this.renderer.prepareLinePoses(this.chart, t, aspect);
       this.judge.update(
         t,
         aspect,
@@ -387,8 +419,13 @@ export class PhiPlayer {
         this.input,
         (li) => this.renderer.getLineWorldPose(li),
         {
-          onHit: (note, perfect, wx, wy, rot) => {
-            this.audio.playHitSound(note.kind, note.hitsound);
+          onScheduleSfx: (note, delaySec) => {
+            this.audio.playHitSound(note.kind, note.hitsound, delaySec);
+          },
+          onHit: (note, perfect, wx, wy, rot, skipSfx) => {
+            if (!skipSfx) {
+              this.audio.playHitSound(note.kind, note.hitsound);
+            }
             if (this.config.hitFxEnabled) {
               this.renderer.spawnHitFx(wx, wy, rot, t, perfect, note.tintHitEffects);
             }
@@ -405,8 +442,10 @@ export class PhiPlayer {
         this.capturedNoisePointers,
       );
 
+      // 3. Render WebGL2 scene + HUD using freshly judged statuses & newly spawned HitFX
+      this.renderFrame(t, true);
+
       // Emit progress at ~15Hz
-      const now = performance.now();
       if (now - this.lastProgressEmitMs >= 66) {
         this.lastProgressEmitMs = now;
         const dur = this.totalDuration;
@@ -443,7 +482,7 @@ export class PhiPlayer {
     }
   }
 
-  private renderFrame(time: number): void {
+  private renderFrame(time: number, posesPrepared = false): void {
     if (!this.chart) return;
     const aspect = this.glCanvas.width / Math.max(1, this.glCanvas.height);
     // PhiraiAd NoiseArea touch capture:
@@ -486,6 +525,7 @@ export class PhiPlayer {
       this.judge.comboState,
       this.state === 'playing',
       noiseTouches,
+      posesPrepared,
     );
     this.hud.render(
       this.chart,

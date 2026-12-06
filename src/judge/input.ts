@@ -66,6 +66,7 @@ export class InputManager {
 
   private onPauseTap?: (clientX: number, clientY: number) => boolean;
   private onAnyInteraction?: () => void;
+  private onImmediatePointerDown?: (p: PointerState) => void;
 
   private readonly handlePointerDown: (e: PointerEvent) => void;
   private readonly handlePointerMove: (e: PointerEvent) => void;
@@ -79,11 +80,13 @@ export class InputManager {
     callbacks?: {
       onPauseTap?: (clientX: number, clientY: number) => boolean;
       onAnyInteraction?: () => void;
+      onImmediatePointerDown?: (p: PointerState) => void;
     },
   ) {
     this.element = element;
     this.onPauseTap = callbacks?.onPauseTap;
     this.onAnyInteraction = callbacks?.onAnyInteraction;
+    this.onImmediatePointerDown = callbacks?.onImmediatePointerDown;
 
     this.handlePointerDown = (e: PointerEvent) => {
       this.onAnyInteraction?.();
@@ -94,7 +97,7 @@ export class InputManager {
       const now = performance.now();
       const rawTs = typeof e.timeStamp === 'number' && e.timeStamp > 0 ? e.timeStamp : now;
       const pressPerfTime = Math.abs(now - rawTs) <= 250 ? rawTs : now;
-      this.pointers.set(e.pointerId, {
+      const ptr: PointerState = {
         id: e.pointerId,
         x,
         y,
@@ -109,7 +112,9 @@ export class InputManager {
         justPressed: true,
         consumedPress: false,
         flickUsed: false,
-      });
+      };
+      this.pointers.set(e.pointerId, ptr);
+      this.onImmediatePointerDown?.(ptr);
     };
 
     this.handlePointerMove = (e: PointerEvent) => {

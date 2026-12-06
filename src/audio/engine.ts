@@ -400,9 +400,10 @@ export class AudioEngine {
   }
 
   /**
-   * Advance the display-vsync smooth PLL clock locked to `rawAudioTime`.
-   * Produces butter-smooth 60/120Hz frame deltas with zero audio-quantum micro-stutter
-   * while remaining phase-locked to the real hardware audio output.
+   * Advance the smooth display clock locked to `rawAudioTime`.
+   * Follows sim-phi's rock-solid performance.now() pacing (zero frame-to-frame micro-jitter!)
+   * with a wide ±25ms deadzone and ultra-gentle drift correction so Android's coarse 20-35ms
+   * AudioContext quantum steps can NEVER make 60fps feel like 30fps.
    */
   private stepPll(rawAudioTime: number, perfNowMs: number): number {
     if (!this.pllInitialized) {
@@ -418,18 +419,18 @@ export class AudioEngine {
     const predicted = this.pllTime + dtSec * this.playbackRate;
     const err = rawAudioTime - predicted;
 
-    if (Math.abs(err) > 0.08) {
+    if (Math.abs(err) > 0.12) {
       // Large jump (tab backgrounded / seek / resume): snap cleanly
       this.pllTime = rawAudioTime;
-    } else if (Math.abs(err) > 0.0015) {
-      // Gently phase-lock drift without introducing frame-to-frame micro-jitter
-      const gain = Math.min(0.35, dtSec * 8.0);
-      this.pllTime = predicted + err * gain;
+    } else if (Math.abs(err) > 0.025) {
+      // Only correct real long-term clock drift (>25ms), gently so motion stays butter-smooth
+      const excess = err > 0 ? err - 0.025 : err + 0.025;
+      this.pllTime = predicted + excess * Math.min(0.15, dtSec * 3.5);
     } else {
+      // Inside ±25ms audio-quantum noise band: pure performance.now() pacing like sim-phi!
       this.pllTime = predicted;
     }
 
-    // Enforce monotonic forward motion during normal playback (prevents 1px backward note jitters)
     if (this.pllTime < this.lastReportedTime && this.lastReportedTime - this.pllTime < 0.06) {
       this.pllTime = this.lastReportedTime;
     }
@@ -438,7 +439,7 @@ export class AudioEngine {
   }
 
   /**
-   * Returns current song time in seconds (float64), optionally anchored to a rAF `perfNowMs`.
+   * Returns current song time in seconds (float64), anchored to `performance.now()`.
    */
   public getCurrentTime(perfNowMs = performance.now()): number {
     if (!this.playing) return this.pausedTime;
@@ -447,7 +448,7 @@ export class AudioEngine {
       const speakerCtxTime = this.sampleSpeakerCtxTime(this.ctx, perfNowMs);
       const elapsed = Math.max(0, speakerCtxTime - this.startCtxTime);
       const rawTime = this.offsetAtStart + elapsed * this.playbackRate;
-      return this.audioStable ? this.stepPll(rawTime, perfNowMs) : rawTime;
+      return this.stepPll(rawTime, perfNowMs);
     }
 
     if (this.streamAudio && this.ctx) {
@@ -457,7 +458,6 @@ export class AudioEngine {
         const rawTime = this.offsetAtStart + elapsed * this.playbackRate;
         return this.stepPll(rawTime, perfNowMs);
       }
-      // HTMLAudioElement.currentTime updates coarsely (~100-250ms); PLL makes it silky smooth!
       return this.stepPll(this.streamAudio.currentTime, perfNowMs);
     }
 
@@ -465,8 +465,8 @@ export class AudioEngine {
     return this.offsetAtStart + elapsed * this.playbackRate;
   }
 
-  /** Play a hitsound with minimal latency. */
-  public playHitSound(kind: NoteKind, customKey?: string): void {
+  /** Play a hitsound immediately (delaySec = 0) or pre-scheduled on WebAudio timeline (sample-accurate). */
+  public playHitSound(kind: NoteKind, customKey?: string, delaySec = 0): void {
     if (this.soundVolume <= 0.001) return;
     const ctx = this.ctx;
     if (!ctx || !this.sfxGain || ctx.state !== 'running') return;
@@ -489,7 +489,11 @@ export class AudioEngine {
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.connect(this.sfxGain);
-    src.start(0);
+    if (delaySec > 0.001) {
+      src.start(ctx.currentTime + delaySec);
+    } else {
+      src.start(0);
+    }
   }
 
   /**
