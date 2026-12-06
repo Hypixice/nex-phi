@@ -50,6 +50,7 @@ export class JudgeEngine {
 
   private offsetsMs: number[] = [];
   private realNotes: Note[] = [];
+  private activeCursor = 0;
 
   public reset(chart: Chart): void {
     this.chart = chart;
@@ -65,6 +66,7 @@ export class JudgeEngine {
     }
     real.sort((a, b) => a.time - b.time || a.id - b.id);
     this.realNotes = real;
+    this.activeCursor = 0;
     this.noteStatuses = new Uint8Array(maxId + 1);
     this.notePreJudged = new Uint8Array(maxId + 1);
     this.holdHeadPerfect = new Uint8Array(maxId + 1);
@@ -293,10 +295,19 @@ export class JudgeEngine {
     }
     const holdFxInterval = Math.max(0.06, Math.min(0.25, 30 / Math.max(30, currentBpm)));
 
+    // Advance monotonic active cursor past all finalized notes (O(1) amortized!)
+    while (this.activeCursor < this.realNotes.length) {
+      const st0 = this.noteStatuses[this.realNotes[this.activeCursor].id];
+      if (st0 === JudgeStatus.NotJudged || st0 === JudgeStatus.Holding) break;
+      this.activeCursor++;
+    }
+    const startCursor = this.activeCursor;
+
     // 1. Autoplay fast path
     if (config.autoplay) {
-      for (let i = 0; i < this.realNotes.length; i++) {
+      for (let i = startCursor; i < this.realNotes.length; i++) {
         const note = this.realNotes[i];
+        if (note.time > time) break; // sorted by note.time ascending!
         const st = this.noteStatuses[note.id];
         if (st === JudgeStatus.Perfect) continue;
 
@@ -357,7 +368,7 @@ export class JudgeEngine {
       let bestNoteTime = Infinity;
       let bestLaneDist = Infinity;
 
-      for (let i = 0; i < this.realNotes.length; i++) {
+      for (let i = startCursor; i < this.realNotes.length; i++) {
         const n = this.realNotes[i];
         if (this.noteStatuses[n.id] !== JudgeStatus.NotJudged) continue;
         if (n.kind !== NoteKind.Tap && n.kind !== NoteKind.Hold) continue;
@@ -398,7 +409,7 @@ export class JudgeEngine {
 
       let bestGood: Note | null = null;
       let bestBad: Note | null = null;
-      for (let i = 0; i < this.realNotes.length; i++) {
+      for (let i = startCursor; i < this.realNotes.length; i++) {
         const n = this.realNotes[i];
         if (this.noteStatuses[n.id] !== JudgeStatus.NotJudged) continue;
         if (n.kind !== NoteKind.Tap && n.kind !== NoteKind.Hold) continue;
@@ -420,7 +431,7 @@ export class JudgeEngine {
     }
 
     // 4. Process Drag, Flick (with Phira Pre-judge), active Holds, and Miss timeouts
-    for (let i = 0; i < this.realNotes.length; i++) {
+    for (let i = startCursor; i < this.realNotes.length; i++) {
       const n = this.realNotes[i];
       const st = this.noteStatuses[n.id];
 

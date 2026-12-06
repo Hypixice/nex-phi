@@ -24,7 +24,7 @@ void main() {
 `;
 
 const FRAG_SRC = `#version 300 es
-precision highp float;
+precision mediump float;
 in vec2 vUv;
 in vec4 vColor;
 uniform sampler2D uTex;
@@ -51,17 +51,25 @@ const MAX_QUADS = 4096;
 const FLOATS_PER_VERT = 8;
 const VERTS_PER_QUAD = 4;
 const INDICES_PER_QUAD = 6;
+const VBO_RING_SIZE = 16;
 
 export class GL2Batcher {
   public readonly gl: WebGL2RenderingContext;
   public readonly whiteTex: GLTexture;
   public readonly maxTexSize: number;
+  public readonly rendererInfo: string;
+  public readonly isSoftwareRenderer: boolean;
+  public readonly antialiasEnabled: boolean;
+  public lastDrawCalls = 0;
 
   private readonly program: WebGLProgram;
   private readonly uScaleLoc: WebGLUniformLocation;
   private readonly uTexLoc: WebGLUniformLocation;
-  private readonly vao: WebGLVertexArrayObject;
-  private readonly vbo: WebGLBuffer;
+  private readonly vaos: WebGLVertexArrayObject[] = [];
+  private readonly vbos: WebGLBuffer[] = [];
+  private readonly ebo: WebGLBuffer;
+  private ringIndex = 0;
+  private frameDrawCalls = 0;
   private readonly vertData = new Float32Array(MAX_QUADS * VERTS_PER_QUAD * FLOATS_PER_VERT);
 
   private quadCount = 0;
@@ -75,37 +83,35 @@ export class GL2Batcher {
 
   constructor(canvas: HTMLCanvasElement, antialias = true) {
     const gl = canvas.getContext('webgl2', {
-      alpha: true,
+      alpha: false,
       antialias,
       depth: false,
       stencil: false,
-      premultipliedAlpha: false,
-      preserveDrawingBuffer: true,
+      preserveDrawingBuffer: false,
+      powerPreference: 'high-performance',
     });
     if (!gl) {
       throw new Error('WebGL2 is required by phiplay-core but is not available in this browser.');
     }
     this.gl = gl;
+    this.antialiasEnabled = Boolean(gl.getContextAttributes()?.antialias);
     this.maxTexSize = Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE) as number, 6144);
+
+    // Query GPU renderer string for diagnostics & software-renderer detection
+    let info = String(gl.getParameter(gl.RENDERER) ?? 'WebGL2');
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    if (dbg) {
+      const unmasked = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL);
+      if (typeof unmasked === 'string' && unmasked.trim()) {
+        info = unmasked.trim();
+      }
+    }
+    this.rendererInfo = info;
+    this.isSoftwareRenderer = /swiftshader|llvmpipe|softpipe|software|basic render/i.test(info);
 
     this.program = this.createProgram(VERT_SRC, FRAG_SRC);
     this.uScaleLoc = gl.getUniformLocation(this.program, 'uScale')!;
     this.uTexLoc = gl.getUniformLocation(this.program, 'uTex')!;
-
-    this.vao = gl.createVertexArray()!;
-    gl.bindVertexArray(this.vao);
-
-    this.vbo = gl.createBuffer()!;
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
-    gl.bufferData(gl.ARRAY_BUFFER, this.vertData.byteLength, gl.DYNAMIC_DRAW);
-
-    const stride = FLOATS_PER_VERT * 4;
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, stride, 0);
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, stride, 8);
-    gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(2, 4, gl.FLOAT, false, stride, 16);
 
     const indices = new Uint16Array(MAX_QUADS * INDICES_PER_QUAD);
     for (let i = 0; i < MAX_QUADS; i++) {
@@ -118,10 +124,28 @@ export class GL2Batcher {
       indices[ii + 4] = vi + 2;
       indices[ii + 5] = vi + 3;
     }
-    const ebo = gl.createBuffer()!;
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebo);
+    this.ebo = gl.createBuffer()!;
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ebo);
     gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
 
+    // 16-slot VBO+VAO ring prevents mid-frame bufferSubData(0) pipeline stalls on mobile TBDR GPUs
+    const stride = FLOATS_PER_VERT * 4;
+    for (let s = 0; s < VBO_RING_SIZE; s++) {
+      const vao = gl.createVertexArray()!;
+      gl.bindVertexArray(vao);
+      const vbo = gl.createBuffer()!;
+      gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+      gl.bufferData(gl.ARRAY_BUFFER, this.vertData.byteLength, gl.STREAM_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, stride, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 2, gl.FLOAT, false, stride, 8);
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 4, gl.FLOAT, false, stride, 16);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.ebo);
+      this.vaos.push(vao);
+      this.vbos.push(vbo);
+    }
     gl.bindVertexArray(null);
 
     // 1x1 opaque white pixel texture for solid rectangles & judge lines
@@ -267,6 +291,7 @@ export class GL2Batcher {
     this.scaleY = scaleY;
     this.quadCount = 0;
     this.currentTex = null;
+    this.frameDrawCalls = 0;
 
     if (fbo) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo.fbo);
@@ -278,7 +303,6 @@ export class GL2Batcher {
     gl.useProgram(this.program);
     gl.uniform2f(this.uScaleLoc, this.scaleX, this.scaleY);
     gl.uniform1i(this.uTexLoc, 0);
-    gl.bindVertexArray(this.vao);
   }
 
   /**
@@ -364,17 +388,22 @@ export class GL2Batcher {
   public flush(): void {
     if (this.quadCount === 0 || !this.currentTex) return;
     const gl = this.gl;
+    const slot = this.ringIndex;
+    this.ringIndex = (slot + 1) % VBO_RING_SIZE;
+    gl.bindVertexArray(this.vaos[slot]);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.currentTex);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.vbos[slot]);
     const floatsUsed = this.quadCount * VERTS_PER_QUAD * FLOATS_PER_VERT;
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.vertData.subarray(0, floatsUsed));
     gl.drawElements(gl.TRIANGLES, this.quadCount * INDICES_PER_QUAD, gl.UNSIGNED_SHORT, 0);
     this.quadCount = 0;
+    this.frameDrawCalls++;
   }
 
   public end(): void {
     this.flush();
+    this.lastDrawCalls = this.frameDrawCalls;
     this.gl.bindVertexArray(null);
   }
 
@@ -383,8 +412,11 @@ export class GL2Batcher {
     this.deleteFbo(this.fboA);
     this.deleteFbo(this.fboB);
     gl.deleteTexture(this.whiteTex.tex);
-    gl.deleteBuffer(this.vbo);
-    gl.deleteVertexArray(this.vao);
+    for (let i = 0; i < this.vbos.length; i++) {
+      gl.deleteBuffer(this.vbos[i]);
+      gl.deleteVertexArray(this.vaos[i]);
+    }
+    gl.deleteBuffer(this.ebo);
     gl.deleteProgram(this.program);
   }
 }

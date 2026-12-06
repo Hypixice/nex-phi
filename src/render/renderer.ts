@@ -24,6 +24,7 @@ import { PostFxManager } from './postfx.ts';
  * 1 height unit = 120 RPE pixels = 120 / 450 = 4/15 of half-stage height (in [-1, 1] y space).
  */
 const HEIGHT_UNIT_Y = 120 / 450;
+const WHITE_RGB: readonly [number, number, number] = [1, 1, 1];
 
 export interface LineWorldPose {
   x: number;
@@ -105,6 +106,14 @@ export class ChartRenderer {
   private linePoses: LineWorldPose[] = [];
   private poseComputed: Uint8Array = new Uint8Array(0);
   private sortedLineOrder: number[] = [];
+  private lineHolds: Note[][] = [];
+  private linePoints: Note[][] = [];
+  private linePointCursors: Int32Array = new Int32Array(0);
+  private lineHasControls: Uint8Array = new Uint8Array(0);
+  private lineHeights: Float64Array = new Float64Array(0);
+  // 8 reusable texture buckets (0:Hold, 1:HoldMH, 2:Tap, 3:TapMH, 4:Drag, 5:DragMH, 6:Flick, 7:FlickMH)
+  private readonly noteBucketLines: number[][] = Array.from({ length: 8 }, () => []);
+  private readonly noteBucketNotes: Note[][] = Array.from({ length: 8 }, () => []);
   private uiTransforms = new Map<AttachUITarget, LineWorldPose>();
 
   public hitEffects: HitFxParticle[] = [];
@@ -195,7 +204,13 @@ export class ChartRenderer {
       .sort((a, b) => chart.lines[a].zOrder - chart.lines[b].zOrder || a - b);
 
     this.linePoses = new Array(chart.lines.length);
+    this.lineHolds = new Array(chart.lines.length);
+    this.linePoints = new Array(chart.lines.length);
+    this.linePointCursors = new Int32Array(chart.lines.length);
+    this.lineHasControls = new Uint8Array(chart.lines.length);
+    this.lineHeights = new Float64Array(chart.lines.length);
     for (let i = 0; i < chart.lines.length; i++) {
+      const line = chart.lines[i];
       this.linePoses[i] = {
         x: 0,
         y: 0,
@@ -205,8 +220,25 @@ export class ChartRenderer {
         alpha: 1,
         scaleX: 1,
         scaleY: 1,
-        color: [1, 1, 1],
+        color: WHITE_RGB,
       };
+      const holds: Note[] = [];
+      const points: Note[] = [];
+      for (let j = 0; j < line.notes.length; j++) {
+        const n = line.notes[j];
+        if (n.kind === NoteKind.Hold) holds.push(n);
+        else points.push(n);
+      }
+      this.lineHolds[i] = holds;
+      this.linePoints[i] = points;
+      this.lineHasControls[i] =
+        (line.alphaControl?.length ?? 0) > 0 ||
+        (line.yControl?.length ?? 0) > 0 ||
+        (line.posControl?.length ?? 0) > 0 ||
+        (line.sizeControl?.length ?? 0) > 0 ||
+        (line.skewControl?.length ?? 0) > 0
+          ? 1
+          : 0;
     }
     this.poseComputed = new Uint8Array(chart.lines.length);
 
@@ -394,7 +426,7 @@ export class ChartRenderer {
     pose.alpha = lalpha;
     pose.scaleX = sx;
     pose.scaleY = sy;
-    pose.color = line.color.keyframes.length > 0 ? evalRgbTrack(line.color, time) : [1, 1, 1];
+    pose.color = line.color.keyframes.length > 0 ? evalRgbTrack(line.color, time) : WHITE_RGB;
 
     this.poseComputed[idx] = 2;
     return pose;
@@ -588,8 +620,9 @@ export class ChartRenderer {
           ? [0.64, 0.91, 1.0]
           : [1.0, 1.0, 1.0];
 
-    // Clear persistent paint canvases on seek backwards / restart
+    // Clear persistent paint canvases & reset monotonic note cursors on seek backwards / restart
     if (time < this.lastRenderTime - 0.05) {
+      this.linePointCursors.fill(0);
       for (const entry of this.paintStates.values()) {
         if (entry.hasPaint) {
           entry.ctx.clearRect(0, 0, entry.canvas.width, entry.canvas.height);
@@ -782,49 +815,125 @@ export class ChartRenderer {
       }
     }
 
-    // 5. Draw Notes (two passes: Hold bodies first, then Tap/Drag/Flick on top — Phira order)
-    for (let pass = 0; pass < 2; pass++) {
-      const drawHolds = pass === 0;
-      for (let oi = 0; oi < this.sortedLineOrder.length; oi++) {
-        const li = this.sortedLineOrder[oi];
-        const line = chart.lines[li];
-        if (line.notes.length === 0) continue;
+    // 5. Collect visible notes into 8 texture buckets (reduces 100+ draw calls/frame down to <= 8!)
+    for (let b = 0; b < 8; b++) {
+      this.noteBucketLines[b].length = 0;
+      this.noteBucketNotes[b].length = 0;
+    }
 
-        const pose = this.linePoses[li];
-        // RPE / Phire negative alpha (-1 .. -255) hides both the judge line and all notes on it
-        if (pose.alpha < 0) continue;
-        const wx = pose.x * aspect;
-        const wy = pose.y;
-        const lineHeight = line.speedTimeline ? line.speedTimeline.heightAt(time) : 0;
+    for (let oi = 0; oi < this.sortedLineOrder.length; oi++) {
+      const li = this.sortedLineOrder[oi];
+      const line = chart.lines[li];
+      const holds = this.lineHolds[li];
+      const points = this.linePoints[li];
+      if ((!holds || holds.length === 0) && (!points || points.length === 0)) continue;
 
-        for (let ni = 0; ni < line.notes.length; ni++) {
-          const note = line.notes[ni];
-          const isHold = note.kind === NoteKind.Hold;
-          if (isHold !== drawHolds) continue;
+      const pose = this.linePoses[li];
+      // RPE / Phire negative alpha (-1 .. -255) hides both the judge line and all notes on it
+      if (pose.alpha < 0) continue;
 
-          // Skip judged (non-holding) notes
+      this.lineHeights[li] = line.speedTimeline ? line.speedTimeline.heightAt(time) : 0;
+
+      if (holds && holds.length > 0) {
+        for (let ni = 0; ni < holds.length; ni++) {
+          const note = holds[ni];
           const st = noteStatuses[note.id] ?? JudgeStatus.NotJudged;
           if (!note.fake) {
-            if (isHold) {
-              if (st === JudgeStatus.Perfect || st === JudgeStatus.Good || st === JudgeStatus.Bad) continue;
-              if (time > note.endTime + 0.05) continue;
-            } else {
-              if (st !== JudgeStatus.NotJudged) continue;
-              if (time > note.time + 0.22) continue;
-            }
-          } else {
-            if (time > note.endTime) continue;
+            if (st === JudgeStatus.Perfect || st === JudgeStatus.Good || st === JudgeStatus.Bad) continue;
+            if (time > note.endTime + 0.05) continue;
+          } else if (time > note.endTime) {
+            continue;
           }
-
-          // Visible lead time check
           if (note.time - time > note.visibleTime) continue;
-
-          if (isHold) {
-            this.drawHoldNote(note, line, pose, wx, wy, aspect, lineHeight, time, noteHalfW, config, st);
-          } else {
-            this.drawPointNote(note, line, pose, wx, wy, aspect, lineHeight, time, noteHalfW, config);
-          }
+          const b = config.highlightMulti && note.highlight ? 1 : 0;
+          this.noteBucketLines[b].push(li);
+          this.noteBucketNotes[b].push(note);
         }
+      }
+
+      if (points && points.length > 0) {
+        let startIdx = this.linePointCursors[li];
+        // Advance monotonic cursor past already-passed point notes (O(1) amortized!)
+        while (startIdx < points.length) {
+          const pn = points[startIdx];
+          if (pn.fake) {
+            if (time <= pn.endTime) break;
+          } else {
+            const pst = noteStatuses[pn.id] ?? JudgeStatus.NotJudged;
+            if (pst === JudgeStatus.NotJudged && time <= pn.time + 0.22) break;
+          }
+          startIdx++;
+        }
+        this.linePointCursors[li] = startIdx;
+
+        for (let ni = startIdx; ni < points.length; ni++) {
+          const note = points[ni];
+          const st = noteStatuses[note.id] ?? JudgeStatus.NotJudged;
+          if (!note.fake) {
+            if (st !== JudgeStatus.NotJudged) continue;
+            if (time > note.time + 0.22) continue;
+          } else if (time > note.endTime) {
+            continue;
+          }
+          if (note.time - time > note.visibleTime) continue;
+          const hlOff = config.highlightMulti && note.highlight ? 1 : 0;
+          const b =
+            note.kind === NoteKind.Drag
+              ? 4 + hlOff
+              : note.kind === NoteKind.Flick
+                ? 6 + hlOff
+                : 2 + hlOff;
+          this.noteBucketLines[b].push(li);
+          this.noteBucketNotes[b].push(note);
+        }
+      }
+    }
+
+    // Draw Holds (buckets 0..1) then Point Notes (buckets 2..7) in contiguous single-texture batches
+    for (let b = 0; b < 2; b++) {
+      const bLines = this.noteBucketLines[b];
+      const bNotes = this.noteBucketNotes[b];
+      for (let k = 0; k < bNotes.length; k++) {
+        const li = bLines[k];
+        const note = bNotes[k];
+        const pose = this.linePoses[li];
+        const st = noteStatuses[note.id] ?? JudgeStatus.NotJudged;
+        this.drawHoldNote(
+          note,
+          chart.lines[li],
+          pose,
+          pose.x * aspect,
+          pose.y,
+          aspect,
+          this.lineHeights[li],
+          time,
+          noteHalfW,
+          config,
+          st,
+          this.lineHasControls[li] === 1,
+        );
+      }
+    }
+    for (let b = 2; b < 8; b++) {
+      const bLines = this.noteBucketLines[b];
+      const bNotes = this.noteBucketNotes[b];
+      for (let k = 0; k < bNotes.length; k++) {
+        const li = bLines[k];
+        const note = bNotes[k];
+        const pose = this.linePoses[li];
+        this.drawPointNote(
+          note,
+          chart.lines[li],
+          pose,
+          pose.x * aspect,
+          pose.y,
+          aspect,
+          this.lineHeights[li],
+          time,
+          noteHalfW,
+          config,
+          this.lineHasControls[li] === 1,
+        );
       }
     }
 
@@ -868,23 +977,32 @@ export class ChartRenderer {
     time: number,
     baseHalfW: number,
     config: PlayConfig,
+    hasControls: boolean,
   ): void {
     const rawDist = (note.height - lineHeight) * note.speed + note.yOffset;
     if (line.cover && rawDist < -0.02 && time < note.time) return;
 
-    const absDist = Math.abs(rawDist);
-    const ctrlAlpha = evalControlCurve(line.alphaControl, absDist, 1);
-    const alpha = note.alpha * ctrlAlpha;
-    if (alpha <= 0.005) return;
+    let alpha = note.alpha;
+    let ctrlY = 1;
+    let ctrlPos = 1;
+    let ctrlSize = 1;
+    let ctrlSkew = 0;
+    if (hasControls) {
+      const absDist = Math.abs(rawDist);
+      alpha *= evalControlCurve(line.alphaControl, absDist, 1);
+      if (alpha <= 0.005) return;
+      ctrlY = evalControlCurve(line.yControl, absDist, 1);
+      ctrlPos = evalControlCurve(line.posControl, absDist, 1);
+      ctrlSize = evalControlCurve(line.sizeControl, absDist, 1);
+      ctrlSkew = evalControlCurve(line.skewControl, absDist, 0);
+    } else if (alpha <= 0.005) {
+      return;
+    }
 
-    const ctrlY = evalControlCurve(line.yControl, absDist, 1);
     const distY = rawDist * ctrlY * HEIGHT_UNIT_Y * note.above;
     // Cull far off-screen notes
     if (Math.abs(distY) > 4.2) return;
 
-    const ctrlPos = evalControlCurve(line.posControl, absDist, 1);
-    const ctrlSize = evalControlCurve(line.sizeControl, absDist, 1);
-    const ctrlSkew = evalControlCurve(line.skewControl, absDist, 0);
     const localX = note.x * aspect * ctrlPos + distY * ctrlSkew;
 
     const hl = config.highlightMulti && note.highlight;
@@ -950,6 +1068,7 @@ export class ChartRenderer {
     baseHalfW: number,
     config: PlayConfig,
     status: number,
+    hasControls: boolean,
   ): void {
     const started = time >= note.time;
     const rawBottom = started ? 0 : (note.height - lineHeight) * note.speed + note.yOffset;
@@ -957,13 +1076,20 @@ export class ChartRenderer {
 
     if (line.cover && rawTop < -0.02 && rawBottom < -0.02) return;
 
-    const absDist = Math.abs(rawBottom);
-    const alpha = note.alpha * evalControlCurve(line.alphaControl, absDist, 1) * (status === JudgeStatus.Miss ? 0.45 : 1);
-    if (alpha <= 0.005) return;
-
-    const ctrlPos = evalControlCurve(line.posControl, absDist, 1);
-    const ctrlSize = evalControlCurve(line.sizeControl, absDist, 1);
-    const ctrlSkew = evalControlCurve(line.skewControl, absDist, 0);
+    let alpha = note.alpha * (status === JudgeStatus.Miss ? 0.45 : 1);
+    let ctrlPos = 1;
+    let ctrlSize = 1;
+    let ctrlSkew = 0;
+    if (hasControls) {
+      const absDist = Math.abs(rawBottom);
+      alpha *= evalControlCurve(line.alphaControl, absDist, 1);
+      if (alpha <= 0.005) return;
+      ctrlPos = evalControlCurve(line.posControl, absDist, 1);
+      ctrlSize = evalControlCurve(line.sizeControl, absDist, 1);
+      ctrlSkew = evalControlCurve(line.skewControl, absDist, 0);
+    } else if (alpha <= 0.005) {
+      return;
+    }
     const localX = note.x * aspect * ctrlPos + rawBottom * HEIGHT_UNIT_Y * note.above * ctrlSkew;
 
     const hl = config.highlightMulti && note.highlight;
@@ -1102,6 +1228,7 @@ export class ChartRenderer {
     const noteHalfW = 0.225 * config.noteScale;
     const baseSize = noteHalfW * 1.46 * info.hitFxScale * config.particleSize;
 
+    // Pass 1: Compact expired entries and batch ALL texHitFx sprites into 1 draw call
     let writeIdx = 0;
     for (let i = 0; i < this.hitEffects.length; i++) {
       const fx = this.hitEffects[i];
@@ -1122,8 +1249,10 @@ export class ChartRenderer {
       const curveAlpha = t < 0.5 ? 1.0 - 0.6 * t : 0.7 * (1.0 - (t - 0.5) * 2.0);
       const cos = Math.cos(fx.rot);
       const sin = Math.sin(fx.rot);
-      const [r, g, b, baseA] = info.hitFxTinted ? fx.color : [1, 1, 1, fx.color[3]];
-      const a = Math.max(0, Math.min(1, baseA * curveAlpha));
+      const r = info.hitFxTinted ? fx.color[0] : 1;
+      const g = info.hitFxTinted ? fx.color[1] : 1;
+      const b = info.hitFxTinted ? fx.color[2] : 1;
+      const a = Math.max(0, Math.min(1, fx.color[3] * curveAlpha));
 
       this.batcher.drawTransformedRect(
         this.texHitFx.tex,
@@ -1144,15 +1273,23 @@ export class ChartRenderer {
         b,
         a,
       );
+    }
+    this.hitEffects.length = writeIdx;
 
-      // 4 Phira-exact square scatter particles (prpr/src/core/resource.rs:334-371):
-      // - initial_direction_spread: 2π (independent random directions)
-      // - initial_velocity_randomness: 0.1, linear_accel: -6.0 -> r(t) = (v0/6) * (1 - exp(-6t))
-      // - size = emitter.size * (5 / 44) with size_randomness: 0.3
-      if (!info.hideParticles) {
-        const pAlpha = Math.max(0, Math.min(1, baseA * curveAlpha));
+    // Pass 2: Batch ALL 4-square scatter particles into 1 single whiteTex draw call (zero texture thrashing!)
+    if (!info.hideParticles && writeIdx > 0) {
+      const baseParticleHalf = baseSize * (5 / 44);
+      const distFactor = (2.25 / 6.0) * config.particleRadius * config.noteScale;
+      for (let i = 0; i < writeIdx; i++) {
+        const fx = this.hitEffects[i];
+        const elapsed = time - fx.startTime;
+        const t = elapsed / dur;
+        const curveAlpha = t < 0.5 ? 1.0 - 0.6 * t : 0.7 * (1.0 - (t - 0.5) * 2.0);
+        const r = info.hitFxTinted ? fx.color[0] : 1;
+        const g = info.hitFxTinted ? fx.color[1] : 1;
+        const b = info.hitFxTinted ? fx.color[2] : 1;
+        const pAlpha = Math.max(0, Math.min(1, fx.color[3] * curveAlpha));
         const decel = 1.0 - Math.exp(-6.0 * elapsed);
-        const baseParticleHalf = baseSize * (5 / 44);
         for (let k = 0; k < 4; k++) {
           const h1 = Math.sin((fx.seed * 13.7 + k * 7.3) * 127.1 + 311.7) * 43758.5453123;
           const h2 = Math.sin((fx.seed * 29.1 + k * 11.9) * 269.5 + 183.3) * 43758.5453123;
@@ -1164,7 +1301,7 @@ export class ChartRenderer {
           const ang = rAng * Math.PI * 2;
           const velMul = 1.0 - rVel * 0.1;
           const sizeMul = 1.0 - rSize * 0.3;
-          const dist = (2.25 / 6.0) * velMul * decel * config.particleRadius * config.noteScale;
+          const dist = distFactor * velMul * decel;
           const pSize = baseParticleHalf * sizeMul;
           const px = fx.x + Math.cos(ang) * dist;
           const py = fx.y + Math.sin(ang) * dist;
@@ -1190,7 +1327,6 @@ export class ChartRenderer {
         }
       }
     }
-    this.hitEffects.length = writeIdx;
   }
 
   public destroy(): void {

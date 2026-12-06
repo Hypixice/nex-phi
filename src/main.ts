@@ -334,10 +334,13 @@ if (!isEmbedded) {
       const resStr = glCanvas ? `${glCanvas.width}×${glCanvas.height}` : '-';
       const noiseCnt = player.renderer.noiseRenderer.lastActiveCount;
       const fxCnt = player.renderer.hitEffects.length;
+      const b = player.renderer.batcher;
+      const gpuShort = b.rendererInfo.length > 42 ? b.rendererInfo.slice(0, 42) + '…' : b.rendererInfo;
       perfTextEl.innerHTML =
         `<div><span class="${fpsCls}">${fps} fps</span> at ${perfEstHz} Hz, <span class="${avgCls}">${avgMs.toFixed(1)} ms</span>, <span class="${worstCls}">${worst.toFixed(1)} ms</span> worst, ${perfDropped} dropped</div>` +
         `<div>${perfHitches} hitches, last ${Math.round(perfLastHitchMs)} ms ${hitchAgo}</div>` +
         `<div>${memLine}</div>` +
+        `<div>GL: ${gpuShort} (${b.isSoftwareRenderer ? 'SW' : 'HW'}, AA ${b.antialiasEnabled ? 'on' : 'off'}, DC ${b.lastDrawCalls})</div>` +
         `<div>nex-phi: ${resStr}, HitFX ${fxCnt}, Noise ${noiseCnt}</div>`;
     }
     requestAnimationFrame(perfLoop);

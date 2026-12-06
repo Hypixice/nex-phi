@@ -59,7 +59,7 @@ export class HudOverlay {
     const isIntro = config.showTransition && hud.time < 0;
     const hasAttach = renderer.hasAttachedUI();
     if (!isIntro && !hasAttach && !hud.practice.active) {
-      const progBucket = hud.duration > 0 ? Math.floor((Math.max(0, Math.min(1, hud.time / hud.duration)) * w) / 2) : 0;
+      const progBucket = hud.duration > 0 ? Math.floor((Math.max(0, Math.min(1, hud.time / hud.duration)) * w) / 4) : 0;
       const key = `${w}x${h}|${hud.score}|${hud.combo}|${hud.paused ? 1 : 0}|${hud.pauseArmed ? 1 : 0}|${hud.comboState}|${hud.autoplay ? 1 : 0}|${progBucket}|${chart.meta.name}|${chart.meta.level}`;
       if (key === this.lastRenderKey) return;
       this.lastRenderKey = key;

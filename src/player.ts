@@ -81,7 +81,13 @@ export class PhiPlayer {
     container.appendChild(this.hudCanvas);
 
     const urlParams = new URLSearchParams(window.location.search);
-    const antialias = urlParams.get('aa') !== '0';
+    const isCoarsePointer =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches;
+    const aaQuery = urlParams.get('aa');
+    // Default MSAA off on touch/mobile tablets (massive fill-rate savings on Mali/Adreno TBDR GPUs)
+    const antialias = aaQuery === '0' ? false : aaQuery === '1' ? !isCoarsePointer : !isCoarsePointer;
     this.pack = createProceduralDefaultPack();
     this.audio = new AudioEngine();
     this.renderer = new ChartRenderer(this.glCanvas, this.pack, antialias);
@@ -119,11 +125,15 @@ export class PhiPlayer {
 
   public resize(): void {
     const rect = this.container.getBoundingClientRect();
-    const baseDpr = Math.min(window.devicePixelRatio || 1, 2);
+    let baseDpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (this.renderer.batcher.isSoftwareRenderer) {
+      // Automatically cap software WebGL2 (SwiftShader/llvmpipe) to keep frames playable
+      baseDpr = Math.min(baseDpr, 0.75);
+    }
     const dpr = baseDpr * this.config.renderScale;
     const w = Math.max(1, Math.round(rect.width * dpr));
     const h = Math.max(1, Math.round(rect.height * dpr));
-    const hudDpr = this.config.renderScale < 0.9 ? Math.min(1, baseDpr) : baseDpr;
+    const hudDpr = this.config.renderScale < 0.9 || this.renderer.batcher.isSoftwareRenderer ? Math.min(1, baseDpr) : baseDpr;
     const hw = Math.max(1, Math.round(rect.width * hudDpr));
     const hh = Math.max(1, Math.round(rect.height * hudDpr));
     if (this.glCanvas.width !== w || this.glCanvas.height !== h) {
@@ -337,6 +347,10 @@ export class PhiPlayer {
   }
 
   public capture(): string {
+    // Re-render synchronously right before readback since preserveDrawingBuffer is false for mobile GPU speed
+    if (this.chart) {
+      this.renderFrame(this.getChartTime());
+    }
     const out = document.createElement('canvas');
     out.width = this.glCanvas.width;
     out.height = this.glCanvas.height;
