@@ -209,11 +209,11 @@ function convertNumberTrack(
   const kfs: Keyframe<number>[] = new Array(raw.length);
   for (let i = 0; i < raw.length; i++) {
     const ev = raw[i];
-    const startBeat = beatTupleToFloat(ev.startTime) * bpmFactor;
-    const endBeat = beatTupleToFloat(ev.endTime) * bpmFactor;
+    const startBeat = beatTupleToFloat(ev.startTime);
+    const endBeat = beatTupleToFloat(ev.endTime);
     kfs[i] = {
-      startTime: bpm.beatToSeconds(startBeat),
-      endTime: bpm.beatToSeconds(endBeat),
+      startTime: bpm.beatToSeconds(startBeat) * bpmFactor,
+      endTime: bpm.beatToSeconds(endBeat) * bpmFactor,
       start: mapVal(Number(ev.start) || 0),
       end: mapVal(Number(ev.end) || 0),
       easing: parseEasing(ev),
@@ -240,8 +240,8 @@ function convertColorTrack(
   for (let i = 0; i < raw.length; i++) {
     const ev = raw[i];
     kfs[i] = {
-      startTime: bpm.beatToSeconds(beatTupleToFloat(ev.startTime) * bpmFactor),
-      endTime: bpm.beatToSeconds(beatTupleToFloat(ev.endTime) * bpmFactor),
+      startTime: bpm.beatToSeconds(beatTupleToFloat(ev.startTime)) * bpmFactor,
+      endTime: bpm.beatToSeconds(beatTupleToFloat(ev.endTime)) * bpmFactor,
       start: norm(ev.start),
       end: norm(ev.end),
       easing: parseEasing(ev),
@@ -262,8 +262,8 @@ function convertTextTrack(
   for (let i = 0; i < raw.length; i++) {
     const ev = raw[i];
     kfs[i] = {
-      startTime: bpm.beatToSeconds(beatTupleToFloat(ev.startTime) * bpmFactor),
-      endTime: bpm.beatToSeconds(beatTupleToFloat(ev.endTime) * bpmFactor),
+      startTime: bpm.beatToSeconds(beatTupleToFloat(ev.startTime)) * bpmFactor,
+      endTime: bpm.beatToSeconds(beatTupleToFloat(ev.endTime)) * bpmFactor,
       start: String(ev.start ?? ''),
       end: String(ev.end ?? ''),
       easing: parseEasing(ev),
@@ -393,8 +393,8 @@ export function parseRpeChart(raw: RawRpeChart): Chart {
         const spEvs: SpeedEvent[] = new Array(layer.speedEvents.length);
         for (let k = 0; k < layer.speedEvents.length; k++) {
           const ev = layer.speedEvents[k];
-          const st = bpm.beatToSeconds(beatTupleToFloat(ev.startTime) * bpmFactor);
-          const et = bpm.beatToSeconds(beatTupleToFloat(ev.endTime) * bpmFactor);
+          const st = bpm.beatToSeconds(beatTupleToFloat(ev.startTime)) * bpmFactor;
+          const et = bpm.beatToSeconds(beatTupleToFloat(ev.endTime)) * bpmFactor;
           // RPE speed 10.0 = 1200px/s = 10 height-units/s (since 1 height-unit = 120px)
           const item: SpeedEvent = {
             startTime: st,
@@ -456,10 +456,10 @@ export function parseRpeChart(raw: RawRpeChart): Chart {
     for (let ni = 0; ni < rawNotes.length; ni++) {
       const rn = rawNotes[ni];
       const nKind = mapRpeNoteKind(rn.type);
-      const time = bpm.beatToSeconds(beatTupleToFloat(rn.startTime) * bpmFactor);
+      const time = bpm.beatToSeconds(beatTupleToFloat(rn.startTime)) * bpmFactor;
       const endTime =
         nKind === NoteKind.Hold
-          ? bpm.beatToSeconds(beatTupleToFloat(rn.endTime) * bpmFactor)
+          ? bpm.beatToSeconds(beatTupleToFloat(rn.endTime)) * bpmFactor
           : time;
       const fake = rn.isFake === 1;
       if (!fake) totalNotes++;

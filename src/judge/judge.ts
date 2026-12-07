@@ -368,9 +368,9 @@ export class JudgeEngine {
     }
     const startCursor = this.activeCursor;
 
-    // 1. Autoplay fast path (150ms WebAudio sample-accurate lookahead so even 100ms Android outputLatency has 0ms lag!)
+    // 1. Autoplay fast path (60ms WebAudio sample-accurate lookahead locks hitsound to BGM sample without early drift)
     if (config.autoplay) {
-      const lookahead = 0.15;
+      const lookahead = 0.06;
       for (let i = startCursor; i < this.realNotes.length; i++) {
         const note = this.realNotes[i];
         if (note.time > time + lookahead) break; // sorted by note.time ascending!

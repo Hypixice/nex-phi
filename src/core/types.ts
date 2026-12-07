@@ -131,6 +131,8 @@ export interface Note {
   height: number;
   /** Precomputed height integral at `endTime` (float64). */
   endHeight: number;
+  /** Optional PGS Hold constant scroll speed in height units/sec (Hold body uses (endTime - t) * pgsHoldSpeed). */
+  pgsHoldSpeed?: number;
 }
 
 export type LineKind =

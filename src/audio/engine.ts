@@ -26,6 +26,7 @@ export class AudioEngine {
   private streamLeadTimer: number | null = null;
 
   private sfxBuffers = new Map<string, AudioBuffer>();
+  private scheduledSfxNodes = new Set<AudioBufferSourceNode>();
   private fallbackClick: AudioBuffer | null = null;
   private fallbackDrag: AudioBuffer | null = null;
   private fallbackFlick: AudioBuffer | null = null;
@@ -283,9 +284,10 @@ export class AudioEngine {
       const now = ctx.currentTime;
       if (fromSec < 0) {
         // Lead-in before audio starts (negative intro time)
+        const startAt = now + 0.02;
         const delay = -fromSec / this.playbackRate;
-        this.startCtxTime = now;
-        src.start(now + delay, 0);
+        this.startCtxTime = startAt;
+        src.start(startAt + delay, 0);
       } else if (fromSec < this.musicBuffer.duration) {
         // Schedule with 35ms lookahead so audio thread never clips/slips the initial render quantum
         const startAt = now + 0.035;
@@ -367,43 +369,22 @@ export class AudioEngine {
       }
       this.musicSource = null;
     }
-  }
-
-  /**
-   * Sample the exact hardware speaker-output audio context time projected to `perfNowMs`.
-   * Uses `ctx.getOutputTimestamp()` when available (eliminates both baseLatency double-subtraction
-   * and coarse AudioContext render-quantum stepping on Android/Windows).
-   */
-  private sampleSpeakerCtxTime(ctx: AudioContext, perfNowMs: number): number {
-    if (typeof ctx.getOutputTimestamp === 'function') {
-      const ts = ctx.getOutputTimestamp();
-      if (
-        ts &&
-        typeof ts.contextTime === 'number' &&
-        typeof ts.performanceTime === 'number' &&
-        ts.contextTime > 0 &&
-        ts.performanceTime > 0
-      ) {
-        const deltaSec = (perfNowMs - ts.performanceTime) / 1000;
-        if (deltaSec >= -0.05 && deltaSec <= 0.15) {
-          return ts.contextTime + deltaSec;
-        }
+    for (const sfx of this.scheduledSfxNodes) {
+      try {
+        sfx.onended = null;
+        sfx.stop();
+        sfx.disconnect();
+      } catch {
+        // Ignore already-finished sfx
       }
     }
-    // Fallback when getOutputTimestamp() is not yet primed or unsupported:
-    // subtract only outputLatency (never baseLatency) so audio and chart stay aligned.
-    const out =
-      typeof (ctx as AudioContext & { outputLatency?: number }).outputLatency === 'number'
-        ? Math.max(0, Math.min(0.06, (ctx as AudioContext & { outputLatency?: number }).outputLatency!))
-        : 0;
-    return ctx.currentTime - out;
+    this.scheduledSfxNodes.clear();
   }
 
   /**
    * Advance the smooth display clock locked to `rawAudioTime`.
-   * Follows sim-phi's rock-solid performance.now() pacing (zero frame-to-frame micro-jitter!)
-   * with a wide ±25ms deadzone and ultra-gentle drift correction so Android's coarse 20-35ms
-   * AudioContext quantum steps can NEVER make 60fps feel like 30fps.
+   * Follows sim-phi's solid performance.now() pacing (eliminates AudioContext quantum micro-stutter)
+   * with a tight ±8ms deadzone so A/V and pre-scheduled hitsounds stay visually locked to the judge line.
    */
   private stepPll(rawAudioTime: number, perfNowMs: number): number {
     if (!this.pllInitialized) {
@@ -422,12 +403,12 @@ export class AudioEngine {
     if (Math.abs(err) > 0.12) {
       // Large jump (tab backgrounded / seek / resume): snap cleanly
       this.pllTime = rawAudioTime;
-    } else if (Math.abs(err) > 0.025) {
-      // Only correct real long-term clock drift (>25ms), gently so motion stays butter-smooth
-      const excess = err > 0 ? err - 0.025 : err + 0.025;
-      this.pllTime = predicted + excess * Math.min(0.15, dtSec * 3.5);
+    } else if (Math.abs(err) > 0.008) {
+      // Gently correct drift outside ±8ms without frame-to-frame micro-stutter
+      const excess = err > 0 ? err - 0.008 : err + 0.008;
+      this.pllTime = predicted + excess * Math.min(0.2, dtSec * 5.0);
     } else {
-      // Inside ±25ms audio-quantum noise band: pure performance.now() pacing like sim-phi!
+      // Inside ±8ms audio-quantum noise band: smooth performance.now() pacing
       this.pllTime = predicted;
     }
 
@@ -439,22 +420,20 @@ export class AudioEngine {
   }
 
   /**
-   * Returns current song time in seconds (float64), anchored to `performance.now()`.
+   * Returns current song time in seconds (float64), anchored to `ctx.currentTime` + `performance.now()`.
    */
   public getCurrentTime(perfNowMs = performance.now()): number {
     if (!this.playing) return this.pausedTime;
 
     if (this.musicBuffer && this.ctx) {
-      const speakerCtxTime = this.sampleSpeakerCtxTime(this.ctx, perfNowMs);
-      const elapsed = Math.max(0, speakerCtxTime - this.startCtxTime);
+      const elapsed = this.ctx.currentTime - this.startCtxTime;
       const rawTime = this.offsetAtStart + elapsed * this.playbackRate;
       return this.stepPll(rawTime, perfNowMs);
     }
 
     if (this.streamAudio && this.ctx) {
       if (this.streamLeadTimer !== null) {
-        const speakerCtxTime = this.sampleSpeakerCtxTime(this.ctx, perfNowMs);
-        const elapsed = Math.max(0, speakerCtxTime - this.startCtxTime);
+        const elapsed = this.ctx.currentTime - this.startCtxTime;
         const rawTime = this.offsetAtStart + elapsed * this.playbackRate;
         return this.stepPll(rawTime, perfNowMs);
       }
@@ -467,7 +446,7 @@ export class AudioEngine {
 
   /**
    * Schedule a hitsound directly at an exact song timestamp on the WebAudio hardware timeline.
-   * Mixes on the exact same audio sample as the BGM beat (0.00ms error regardless of outputLatency!).
+   * Mixes on the exact same audio sample as the BGM beat (0.00ms error).
    */
   public playHitSoundAtSongTime(kind: NoteKind, customKey: string | undefined, targetSongTime: number): void {
     if (this.soundVolume <= 0.001) return;
@@ -477,20 +456,25 @@ export class AudioEngine {
     if (this.musicBuffer && this.playing) {
       const targetCtxTime = this.startCtxTime + (targetSongTime - this.offsetAtStart) / this.playbackRate;
       const delay = targetCtxTime - ctx.currentTime;
-      if (delay >= -0.04 && delay <= 0.5) {
-        this.playHitSound(kind, customKey, Math.max(0, delay));
+      if (delay < -0.05) return;
+      if (delay <= 0.5) {
+        this.playHitSoundAtCtxTime(kind, customKey, delay > 0.001 ? targetCtxTime : 0);
         return;
       }
+    } else if (this.playing) {
+      const delay = (targetSongTime - this.getCurrentTime()) / this.playbackRate;
+      if (delay < -0.05) return;
+      if (delay > 0.001 && delay <= 0.5) {
+        this.playHitSound(kind, customKey, delay);
+        return;
+      }
+      this.playHitSound(kind, customKey, 0);
+      return;
     }
     this.playHitSound(kind, customKey, 0);
   }
 
-  /** Play a hitsound immediately (delaySec = 0) or pre-scheduled on WebAudio timeline (sample-accurate). */
-  public playHitSound(kind: NoteKind, customKey?: string, delaySec = 0): void {
-    if (this.soundVolume <= 0.001) return;
-    const ctx = this.ctx;
-    if (!ctx || !this.sfxGain || ctx.state !== 'running') return;
-
+  private resolveSfxBuffer(kind: NoteKind, customKey?: string): AudioBuffer | null {
     let buf: AudioBuffer | undefined | null = null;
     if (customKey) {
       buf = this.sfxBuffers.get(customKey) ?? this.sfxBuffers.get(customKey.toLowerCase());
@@ -504,16 +488,35 @@ export class AudioEngine {
         buf = this.sfxBuffers.get('__pack_click') ?? this.fallbackClick;
       }
     }
+    return buf ?? null;
+  }
+
+  private playHitSoundAtCtxTime(kind: NoteKind, customKey: string | undefined, absCtxTime: number): void {
+    if (this.soundVolume <= 0.001) return;
+    const ctx = this.ctx;
+    if (!ctx || !this.sfxGain || ctx.state !== 'running') return;
+    const buf = this.resolveSfxBuffer(kind, customKey);
     if (!buf) return;
 
     const src = ctx.createBufferSource();
     src.buffer = buf;
     src.connect(this.sfxGain);
-    if (delaySec > 0.001) {
-      src.start(ctx.currentTime + delaySec);
+    if (absCtxTime > 0) {
+      this.scheduledSfxNodes.add(src);
+      src.onended = () => {
+        this.scheduledSfxNodes.delete(src);
+      };
+      src.start(absCtxTime);
     } else {
       src.start(0);
     }
+  }
+
+  /** Play a hitsound immediately (delaySec = 0) or pre-scheduled on WebAudio timeline (sample-accurate). */
+  public playHitSound(kind: NoteKind, customKey?: string, delaySec = 0): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    this.playHitSoundAtCtxTime(kind, customKey, delaySec > 0.001 ? ctx.currentTime + delaySec : 0);
   }
 
   /**

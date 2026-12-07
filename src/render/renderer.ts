@@ -1081,8 +1081,15 @@ export class ChartRenderer {
     hasControls: boolean,
   ): void {
     const started = time >= note.time;
-    const rawBottom = started ? 0 : (note.height - lineHeight) * note.speed + note.yOffset;
-    const rawTop = (note.endHeight - lineHeight) * note.speed + note.yOffset;
+    const rawBottom = started
+      ? 0
+      : (note.height - lineHeight) * (note.pgsHoldSpeed !== undefined ? 1 : note.speed) + note.yOffset;
+    const rawTop =
+      note.pgsHoldSpeed !== undefined
+        ? (started
+            ? Math.max(0, (note.endTime - time) * note.pgsHoldSpeed) + note.yOffset
+            : rawBottom + (note.endTime - note.time) * note.pgsHoldSpeed)
+        : (note.endHeight - lineHeight) * note.speed + note.yOffset;
 
     if (line.cover && rawTop < -0.02 && rawBottom < -0.02) return;
 
@@ -1090,6 +1097,7 @@ export class ChartRenderer {
     let ctrlPos = 1;
     let ctrlSize = 1;
     let ctrlSkew = 0;
+    let ctrlY = 1;
     if (hasControls) {
       const absDist = Math.abs(rawBottom);
       alpha *= evalControlCurve(line.alphaControl, absDist, 1);
@@ -1097,10 +1105,13 @@ export class ChartRenderer {
       ctrlPos = evalControlCurve(line.posControl, absDist, 1);
       ctrlSize = evalControlCurve(line.sizeControl, absDist, 1);
       ctrlSkew = evalControlCurve(line.skewControl, absDist, 0);
+      if (!started) ctrlY = evalControlCurve(line.yControl, absDist, 1);
     } else if (alpha <= 0.005) {
       return;
     }
-    const localX = note.x * aspect * ctrlPos + rawBottom * HEIGHT_UNIT_Y * note.above * ctrlSkew;
+    const bottomY = rawBottom * ctrlY * HEIGHT_UNIT_Y;
+    const topY = rawTop * HEIGHT_UNIT_Y;
+    const localX = note.x * aspect * ctrlPos + bottomY * note.above * ctrlSkew;
 
     const hl = config.highlightMulti && note.highlight;
     const glTex = hl ? this.texHoldMH : this.texHold;
@@ -1120,9 +1131,6 @@ export class ChartRenderer {
     const worldPerPx = (hw * 2) / texW;
     const headH = headPx * worldPerPx;
     const tailH = tailPx * worldPerPx;
-
-    const bottomY = rawBottom * HEIGHT_UNIT_Y;
-    const topY = rawTop * HEIGHT_UNIT_Y;
     const dir = note.above; // +1 above, -1 below
 
     const tr = note.tint ? note.tint[0] : 1;

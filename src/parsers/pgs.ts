@@ -134,14 +134,21 @@ export function parsePgsChart(raw: RawPgsChart): Chart {
     const tickToSec = 1.875 / bpm;
 
     // Speed events
-    const rawSpeeds = rl.speedEvents ?? [];
-    const speedEvents: SpeedEvent[] = rawSpeeds.map((ev) => ({
-      startTime: ev.startTime * tickToSec,
-      endTime: ev.endTime * tickToSec,
-      start: (Number(ev.value) || 0) * PGS_SPEED_TO_HEIGHT,
-      end: (Number(ev.value) || 0) * PGS_SPEED_TO_HEIGHT,
-      easing: LINEAR_EASING,
-    }));
+    const rawSpeeds = (rl.speedEvents ?? []).slice().sort((a, b) => a.startTime - b.startTime);
+    const speedEvents: SpeedEvent[] = [];
+    for (const ev of rawSpeeds) {
+      const startTime = Math.max(0, ev.startTime * tickToSec);
+      const endTime = ev.endTime * tickToSec;
+      if (endTime <= startTime) continue;
+      const val = (Number(ev.value) || 0) * PGS_SPEED_TO_HEIGHT;
+      speedEvents.push({
+        startTime,
+        endTime,
+        start: val,
+        end: val,
+        easing: LINEAR_EASING,
+      });
+    }
     if (speedEvents.length === 0) {
       speedEvents.push({
         startTime: 0,
@@ -227,24 +234,19 @@ export function parsePgsChart(raw: RawPgsChart): Chart {
         trackMax(endTime);
         totalNotes++;
 
+        const calcH = speedTimeline.heightAt(time);
         const height =
           typeof rn.floorPosition === 'number' && Number.isFinite(rn.floorPosition)
-            ? rn.floorPosition * PGS_SPEED_TO_HEIGHT
-            : speedTimeline.heightAt(time);
-        // In official PGS, Hold length is `holdSec * note.speed * PGS_SPEED_TO_HEIGHT` (constant speed during hold!)
-        // Wait: PGS Hold uses `endHeight = height + holdSec * PGS_SPEED_TO_HEIGHT` with `note.speed` applied on top,
-        // or in Phira `pgs.rs`, `note.speed` multiplies the hold body as well (`height = floorPosition`, `endHeight = height + holdSec * speed`).
-        // Since our renderer computes `(note.endHeight - lineHeight) * note.speed` for Hold, setting:
-        //   - For Hold: `note.speed = 1` and `endHeight = height + holdSec * (rn.speed ?? 1) * PGS_SPEED_TO_HEIGHT`?
-        //   - No, in official PGS, `rn.speed` for Hold is the speed AT the hit time (`speedAt(time)`), NOT a multiplier on `lineHeight`!
-        //   Wait: in official PGS v3, Hold notes ALWAYS have `note.speed = currentLineSpeed` and their body length is `holdTime * note.speed`.
-        //   Meanwhile `floorPosition` is already in integrated line-speed units, so `note.height - lineHeight` already accounts for line speed!
-        //   Therefore for Hold in PGS: `speed = 1`, `endHeight = height + holdSec * (Number(rn.speed) || 1) * PGS_SPEED_TO_HEIGHT`.
+            ? (() => {
+                const fpH = rn.floorPosition * PGS_SPEED_TO_HEIGHT;
+                return Math.abs(fpH - calcH) <= 0.15 * PGS_SPEED_TO_HEIGHT ? calcH : fpH;
+              })()
+            : calcH;
         const isHold = kind === NoteKind.Hold;
-        const noteSpeed = isHold ? 1 : Number(rn.speed) || 1;
-        const endHeight = isHold
-          ? height + holdSec * (Number(rn.speed) || 1) * PGS_SPEED_TO_HEIGHT
-          : height;
+        const rawNoteSpeed = Number(rn.speed) || 1;
+        const noteSpeed = isHold ? 1 : rawNoteSpeed;
+        const pgsHoldSpeed = isHold ? rawNoteSpeed * PGS_SPEED_TO_HEIGHT : undefined;
+        const endHeight = isHold ? height + holdSec * rawNoteSpeed * PGS_SPEED_TO_HEIGHT : height;
 
         notes.push({
           id: nextNoteId++,
@@ -263,6 +265,7 @@ export function parsePgsChart(raw: RawPgsChart): Chart {
           visibleTime: 999999,
           height,
           endHeight,
+          pgsHoldSpeed,
         });
       }
     };

@@ -75,7 +75,7 @@ export class SpeedTimeline {
           hi = mid - 1;
         }
       }
-      if (idx < 0) return layer[0].start;
+      if (idx < 0) return layer[0].startTime > 1e-9 ? 0 : layer[0].start;
       const ev = layer[idx];
       if (t >= ev.endTime - 1e-12 || ev.endTime <= ev.startTime + 1e-12) {
         return ev.end;

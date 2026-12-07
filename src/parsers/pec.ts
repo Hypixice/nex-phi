@@ -23,7 +23,7 @@ import {
  */
 
 const DEG2RAD = Math.PI / 180;
-const PEC_SPEED_TO_HEIGHT = 4.5 / 5.85;
+const PEC_SPEED_TO_HEIGHT = 4.5 / 7.0;
 
 interface PecLineBuilder {
   moveX: Keyframe<number>[];
@@ -78,7 +78,7 @@ export function parsePecChart(text: string): Chart {
     if (!trimmed) continue;
     const parts = trimmed.split(/\s+/);
     if (!firstLineConsumed && parts.length === 1 && Number.isFinite(Number(parts[0]))) {
-      offsetSec = (Number(parts[0]) - 150) / 1000;
+      offsetSec = (Number(parts[0]) - 175) / 1000;
       firstLineConsumed = true;
       continue;
     }

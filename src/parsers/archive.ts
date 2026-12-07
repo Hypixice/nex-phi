@@ -169,8 +169,12 @@ export async function loadChartArchive(
   if (info.charter) chart.meta.charter = info.charter;
   if (info.illustrator) chart.meta.illustrator = info.illustrator;
   if (info.level) chart.meta.level = info.level;
-  if (typeof info.offset === 'number' && Number.isFinite(info.offset) && chart.format !== 'rpe') {
-    chart.meta.offset = info.offset;
+  if (typeof info.offset === 'number' && Number.isFinite(info.offset) && info.offset !== 0) {
+    if (infoPath && (infoPath.toLowerCase().endsWith('.yml') || infoPath.toLowerCase().endsWith('.yaml'))) {
+      chart.meta.offset += info.offset;
+    } else if (chart.format !== 'rpe' && chart.meta.offset === 0) {
+      chart.meta.offset = Math.abs(info.offset) > 10 ? info.offset / 1000 : info.offset;
+    }
   }
   if (typeof info.aspectRatio === 'number' && Number.isFinite(info.aspectRatio) && info.aspectRatio > 0) {
     chart.meta.aspectRatio = info.aspectRatio;
